@@ -1,2 +1,3 @@
 dependencies:
   chunlinboss/esp_sqlite3: "0.3.3"
+  joltwallet/littlefs: "1.23.3"
