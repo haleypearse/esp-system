@@ -5,9 +5,9 @@ normal ESP System, cold-storage, or application-template PlatformIO environments
 
 The probe combines:
 
-- PlatformIO Espressif 32 platform 8.0.0;
-- Arduino-ESP32 3.3.12 as an ESP-IDF component;
-- ESP-IDF 5.5.5, selected to match that Arduino release;
+- Pioarduino Espressif 32 platform 55.03.313;
+- Arduino-ESP32 3.3.13 as an ESP-IDF component;
+- ESP-IDF 5.5.6, selected and matched by that platform release;
 - `chunlinboss/esp_sqlite3` 0.3.3 with the MINIMAL profile;
 - the `joltwallet/littlefs` VFS component mounted on the existing ESP System 8 MiB filesystem partition.
 
