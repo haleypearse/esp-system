@@ -9,7 +9,7 @@ The probe combines:
 - Arduino-ESP32 3.3.12 as an ESP-IDF component;
 - ESP-IDF 5.5.5, selected to match that Arduino release;
 - `chunlinboss/esp_sqlite3` 0.3.3 with the MINIMAL profile;
-- the existing ESP System 8 MiB OTA partition table and LittleFS partition.
+- the `joltwallet/littlefs` VFS component mounted on the existing ESP System 8 MiB filesystem partition.
 
 The smoke test mounts LittleFS without formatting, opens a SQLite database using
 the rollback-journal DELETE mode and FULL synchronous setting, creates a typed
@@ -40,4 +40,4 @@ SQLITE_LITTLEFS_PROBE_PASS
 This smoke test does not establish performance, long-term flash wear, physical
 power-loss durability, or compatibility with the current 4 MiB production
 partition. It only establishes that the selected component, framework, Arduino
-LittleFS mount, and basic SQLite operations can be built and exercised together.
+LittleFS VFS mount, and basic SQLite operations can be built and exercised together.
