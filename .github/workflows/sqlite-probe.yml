@@ -1,0 +1,28 @@
+name: SQLite component probe
+
+on:
+  push:
+    branches:
+      - spike/sqlite-component-platformio8
+  pull_request:
+    branches:
+      - master
+    paths:
+      - "experiments/sqlite-component-probe/**"
+      - ".github/workflows/sqlite-probe.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install PlatformIO
+        run: python -m pip install platformio
+      - name: Build SQLite + Arduino LittleFS probe
+        run: pio run -d experiments/sqlite-component-probe
+      - name: Check patch whitespace
+        run: git diff --check
