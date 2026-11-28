@@ -109,3 +109,12 @@ Do not silently upgrade the framework as part of the telemetry change. Arduino-c
 ## Decision boundary
 
 The preferred direction is now **SQLite as the first database prototype**, behind a storage-independent API. The following remain open until measured: exact schema and indexes, selected SQLite port/version, supported framework version, journal mode, cache size, write batching, production retention profile, and whether small-flash devices should use a reduced ring logger or a different backend.
+
+## References
+
+- [SQLite database file format](https://www.sqlite.org/fileformat2.html) — row records use a compact serial-type header; a `NULL` column has no value-body bytes, although its serial type still appears in the row header.
+- [SQLite write-ahead logging](https://www.sqlite.org/wal.html) — WAL's concurrency and sequential-I/O benefits, plus its shared-memory and same-host requirements.
+- [ESP-IDF filesystem considerations](https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-guides/file-system-considerations.html) — LittleFS power-failure resilience and wear-levelling characteristics.
+- [Espressif Component Registry: chunlinboss/esp_sqlite3](https://components.espressif.com/components/chunlinboss/esp_sqlite3) — the third-party component's declared IDF compatibility and maintainer-published footprint measurements.
+- [PlatformIO espressif32 6.12.0 release](https://github.com/platformio/platform-espressif32/releases/tag/v6.12.0) — framework versions associated with the current template's pinned platform series.
+- [ESP-IDF SQLite port by nopnop2002](https://github.com/nopnop2002/esp32-idf-sqlite3) — an older community port whose target compatibility and omitted SQLite features require review.
