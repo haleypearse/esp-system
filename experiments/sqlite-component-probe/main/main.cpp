@@ -1,8 +1,8 @@
 #include <Arduino.h>
 #include <cstring>
-#include <LittleFS.h>
 
 #include "esp_err.h"
+#include "esp_littlefs.h"
 #include "esp_log.h"
 #include "esp_sqlite3.h"
 
@@ -10,6 +10,7 @@ namespace {
 
 constexpr char TAG[] = "sqlite_probe";
 constexpr char DATABASE_PATH[] = "/littlefs/probe.db";
+constexpr char PARTITION_LABEL[] = "filesystem";
 
 void logFailure(const char* operation, esp_err_t error) {
     ESP_LOGE(TAG, "%s failed: %s (0x%x)",
@@ -92,7 +93,9 @@ bool runDatabaseProbe() {
     int64_t jsonValid = 0;
     if (ok) {
         error = esp_sqlite3_query_int64(
-            database, "SELECT json_valid(char(123)||char(34)||'probe'||char(34)||':true'||char(125));", &jsonValid);
+            database,
+            "SELECT json_valid(char(123)||char(34)||'probe'||char(34)||':true'||char(125));",
+            &jsonValid);
         if (error != ESP_OK) {
             logFailure("JSON function query", error);
             ok = false;
@@ -110,7 +113,7 @@ bool runDatabaseProbe() {
         if (error != ESP_OK) {
             logFailure("integrity_check", error);
             ok = false;
-        } else if (strcmp(integrity, "ok") != 0) {
+        } else if (std::strcmp(integrity, "ok") != 0) {
             ESP_LOGE(TAG, "integrity_check returned: %s", integrity);
             ok = false;
         }
@@ -133,26 +136,40 @@ bool runDatabaseProbe() {
 
 extern "C" void app_main(void) {
     initArduino();
-    ESP_LOGI(TAG, "Starting SQLite + Arduino LittleFS integration probe");
+    ESP_LOGI(TAG, "Starting SQLite + LittleFS VFS integration probe");
 
-    if (!LittleFS.begin(false, "/littlefs", 10, "filesystem")) {
-        ESP_LOGE(TAG, "LittleFS mount failed; no format was attempted");
+    esp_vfs_littlefs_conf_t filesystem = {};
+    filesystem.base_path = "/littlefs";
+    filesystem.partition_label = PARTITION_LABEL;
+    filesystem.format_if_mount_failed = false;
+    filesystem.read_only = false;
+    filesystem.dont_mount = false;
+    filesystem.grow_on_mount = false;
+
+    esp_err_t error = esp_vfs_littlefs_register(&filesystem);
+    if (error != ESP_OK) {
+        logFailure("esp_vfs_littlefs_register (no format attempted)", error);
         return;
     }
 
     size_t totalBytes = 0;
     size_t usedBytes = 0;
-    if (LittleFS.totalBytes() > 0) {
-        totalBytes = LittleFS.totalBytes();
-        usedBytes = LittleFS.usedBytes();
+    error = esp_littlefs_info(PARTITION_LABEL, &totalBytes, &usedBytes);
+    if (error != ESP_OK) {
+        logFailure("esp_littlefs_info", error);
+    } else {
+        ESP_LOGI(TAG, "LittleFS mounted: %u/%u bytes used",
+                 static_cast<unsigned>(usedBytes),
+                 static_cast<unsigned>(totalBytes));
     }
 
-    ESP_LOGI(TAG, "LittleFS mounted: %u/%u bytes used",
-             static_cast<unsigned>(usedBytes),
-             static_cast<unsigned>(totalBytes));
-
-    const bool ok = runDatabaseProbe();
+    const bool ok = (error == ESP_OK) && runDatabaseProbe();
     ESP_LOGI(TAG, "SQLITE_LITTLEFS_PROBE_%s", ok ? "PASS" : "FAIL");
+
+    const esp_err_t unmountError = esp_vfs_littlefs_unregister(PARTITION_LABEL);
+    if (unmountError != ESP_OK) {
+        logFailure("esp_vfs_littlefs_unregister", unmountError);
+    }
 
     // Keep the application alive for serial inspection. This is a smoke-test
     // firmware only; it does not start Wi-Fi, OTA, or the normal application.
