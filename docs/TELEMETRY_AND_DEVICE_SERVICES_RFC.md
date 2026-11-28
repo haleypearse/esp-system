@@ -176,6 +176,35 @@ A graph request should send start/end UTC timestamps, selected series, a point b
 
 The system management interface on port 8080 could provide a generic telemetry/event viewer. An application dashboard on port 80 can query the same service through an application-owned same-origin route or a shared in-process interface. Do not create a dependency on a public CDN for core UI assets; local operation must work without Internet access. A charting library, if used, should be bundled with the firmware or served locally.
 
+### 4.4 SQLite-backed persistence prototype
+
+SQLite is now the preferred first database prototype because it provides a mature relational model, indexes, transactions and familiar SQL query syntax. This is a prototype preference, not yet a production dependency or a frozen schema. Keep a backend-neutral `TelemetryStore` interface and a typed in-process API; SQLite is one implementation behind that boundary.
+
+Use a small set of generic tables rather than one table per application or sensor:
+
+- `series`: stable ID, machine key, descriptor version, value type, semantic kind, aggregation policy, display label, unit, source and optional metadata;
+- `numeric_observations`: floating-point gauges and real-valued readings;
+- `integer_observations`: integer readings and cumulative counters;
+- `state_transitions`: boolean or enum values recorded when they change;
+- `events`: structured system/application events with severity, code, source and optional payload;
+- `log_entries`: operational diagnostic messages, with separate level/rate/retention policy;
+- `clock_anchors`: monotonic-to-UTC mappings and uncertainty for periods when UTC was not yet available;
+- `schema_migrations`: database schema version and migration history.
+
+A cold-storage temperature and a solar-lamp panel temperature use the same numeric table, distinguished by `series_id`. Do not create one table per product, sensor, metric or application. The provisional DDL is in [the SQLite schema prototype](sqlite/telemetry_schema_prototype.sql), with implementation caveats in [the SQLite storage evaluation](SQLITE_STORAGE_EVALUATION.md).
+
+Keep the frequently queried values and dimensions in typed columns: series ID, acquisition timestamps, boot ID, source sequence, numeric/integer/state value, quality, uncertainty, severity and event code. Use nullable JSON text only for optional extension data: series metadata, uncommon acquisition-specific fields, event payloads and log context. This gives applications somewhere to add infrequent fields without making JSON the primary representation or requiring a core-table migration for every extra property. JSON remains opaque text in the first prototype; do not depend on JSONB or SQLite JSON functions until the selected SQLite build is known to include them.
+
+The observation tables should preserve both monotonic time and boot identity, with nullable UTC. Monotonic time is not comparable across boots. A clock anchor can later map a monotonic interval to UTC without falsifying the original acquisition timestamp. A partial unique index on `(series_id, boot_id, source_sequence)` can reject duplicates when a source sequence exists; cached readings without a new acquisition sequence must not be appended as new samples.
+
+The query layer should convert bounded API parameters into prepared statements with bound values. Do not expose arbitrary SQL through HTTP or require application code to know the database schema. Keep aggregation semantics in the portable telemetry core: ordinary SQL `AVG()` is not a replacement for mergeable variance, min/max timestamps, irregular-sampling coverage, quality counts or type-specific state/counter aggregation.
+
+Start with one serialized database owner, prepared statements and short batched transactions. Test rollback-journal mode first. Do not enable WAL until the selected VFS has demonstrated correct locking and shared-memory operations; WAL introduces additional files and checkpoint/recovery behaviour. Validate SQLite sync calls, cache limits, commit latency, write amplification and reset/power-loss recovery through the actual LittleFS layer. Database migrations must be transactional and must never silently format the filesystem after a mount or integrity error.
+
+There is a current build-compatibility constraint. The repository's PlatformIO template uses `espressif32 ^6.12.0` with `framework = arduino`, which selects Arduino-ESP32 2.0.17 based on ESP-IDF 4.4.7. The newer `chunlinboss/esp_sqlite3` registry component currently declares ESP-IDF 5.x–6.x support, so it is not a drop-in dependency for this build. It is a third-party component hosted in the Espressif Component Registry, not a core ESP-IDF component. Older ports exist, including ones documenting LittleFS, but their SQLite version, omitted features, locking, journaling and recovery need inspection. Do not upgrade the Arduino core or ESP-IDF as an incidental part of this work; evaluate a compatible port and a separate framework-upgrade path.
+
+The existing partition layouts imply two distinct product profiles. The 4 MiB profile has a 128 KiB filesystem and should be treated as a small log/ring-buffer target, not the initial target for a useful SQLite history. The 8 MiB profile has a 1.5 MiB filesystem and larger OTA slots; use it as the first target for the SQLite storage benchmark, after confirming the physical flash capacity and maximum application image size. Preserve a filesystem reserve for the rollback journal, compaction and recovery. The nominal partition size is not all safely usable database space.
+
 ## 5. System events and diagnostics
 
 ESP System should emit common events into the same time-indexed history:
@@ -318,18 +347,20 @@ The goal is not to introduce a parallel development environment for the entire f
 
 1. **Treat the merged Wi-Fi suspension and cold-storage integration as the current baseline.** Confirm any remaining device-specific radio-off, ADC2 and reconnection behaviour alongside development; this does not block the host-side telemetry API, aggregation or storage prototype.
 2. **Agree the semantic model and query contract.** Specify the in-process append/query API, versioned HTTP query representation, clock-quality/monotonic timestamp semantics, and retention-profile configuration. Host-test aggregation/merge behavior. Do not choose exact flash bytes or resize partitions yet.
-3. **Build a storage prototype with synthetic data.** Measure bytes per series/sample/event, compaction amplification, RAM use, power-loss recovery, and month-equivalent retention on 4 MiB and 8 MiB budgets.
-4. **Integrate with cold storage.** Add acquisition timestamps for ADC1, use existing ADC2 acquisition timestamps, log only new observations when due, emit refrigeration/system events, and use range queries to power a zoomable chart.
-5. **Abstract and reuse.** Move the proven store/query engine into ESP System; add generic system diagnostics and a generic management viewer. Keep cold-storage series and chart semantics in the application.
-6. **Use the solar-lamp scenario as a second requirements profile, not a hardware dependency.** Its intended battery/sleep/intermittent-network behaviour should influence the shared abstractions now. A physical lamp prototype can later validate power lifecycle, wake diagnostics, store-forward batching, energy-aware OTA and multi-node coordination.
+3. **Prototype the relational schema on the host.** Run the provisional SQLite schema, parameterized queries and representative retention operations against a normal host SQLite build. Measure row/index/page overhead and query behaviour with synthetic cold-storage and solar-lamp histories.
+4. **Validate SQLite on hardware before choosing the production port.** Test a compatible component on the current Arduino/IDF toolchain and assess a separate newer-framework build. Start with the existing 8 MiB layout; measure firmware size, peak heap/stack, cache use, transaction latency, flash writes, LittleFS recovery and interrupted-transaction behaviour. Do not assume WAL works until the VFS locking/shared-memory path is verified.
+5. **Integrate with cold storage.** Add acquisition timestamps for ADC1, use existing ADC2 acquisition timestamps, log only new observations when due, emit refrigeration/system events, and use range queries to power a zoomable chart.
+6. **Abstract and reuse.** Move the proven store/query engine into ESP System; add generic system diagnostics and a generic management viewer. Keep cold-storage series and chart semantics in the application.
+7. **Use the solar-lamp scenario as a second requirements profile, not a hardware dependency.** Its intended battery/sleep/intermittent-network behaviour should influence the shared abstractions now. A physical lamp prototype can later validate power lifecycle, wake diagnostics, store-forward batching, energy-aware OTA and multi-node coordination.
 
 ## 10. Explicit non-decisions
 
 This RFC does not select:
 - a fixed C++ ABI or final public class names;
-- a specific on-flash encoding (custom binary, tagged records, CBOR, etc.);
-- LittleFS versus a raw partition/ring log as the final backend;
-- a final 4 MiB partition resize;
+- SQLite as a mandatory production dependency (it is the preferred database prototype, pending target validation);
+- the final SQL schema, indexes, migrations and SQLite port/version;
+- rollback-journal settings versus WAL, cache size and transaction batching;
+- a final 4 MiB storage redesign; the current 128 KiB filesystem profile is not the first SQLite target;
 - fixed retention horizons or compaction ratios;
 - a universal graph layout;
 - exact C++ method names and HTTP JSON field names (the API shape above is a proposal);
@@ -349,6 +380,8 @@ These should be decided by a minimal prototype and measurements, not by guessing
 - Boolean/state/counter series use appropriate summaries rather than numeric means.
 - Range queries are bounded and return metadata about resolution and gaps.
 - Interrupted writes/compaction recover without silently formatting history.
+- Schema migrations are versioned and transactional; recovery/integrity failures are visible and preserve export/recovery options.
 - Storage health and retained time range are observable.
+- The selected database backend has measured RAM, firmware-size, flash-write and power-loss behaviour on each supported target profile.
 - Cold-storage history can be visualized across at least 30 days within the measured partition budget.
 - Application code remains responsible for physical sampling, refrigeration policy and lamp behavior.
