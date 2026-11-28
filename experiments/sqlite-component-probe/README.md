@@ -1,0 +1,43 @@
+# SQLite component probe
+
+This is an isolated build and runtime smoke-test project. It does not change the
+normal ESP System, cold-storage, or application-template PlatformIO environments.
+
+The probe combines:
+
+- PlatformIO Espressif 32 platform 8.0.0;
+- Arduino-ESP32 3.3.12 as an ESP-IDF component;
+- ESP-IDF 5.5.5, selected to match that Arduino release;
+- `chunlinboss/esp_sqlite3` 0.3.3 with the MINIMAL profile;
+- the existing ESP System 8 MiB OTA partition table and LittleFS partition.
+
+The smoke test mounts LittleFS without formatting, opens a SQLite database using
+the rollback-journal DELETE mode and FULL synchronous setting, creates a typed
+table, inserts a record containing a JSON extension, exercises JSON validity,
+runs `PRAGMA integrity_check`, and closes the database.
+
+## Build
+
+From the repository root:
+
+```sh
+pio run -d experiments/sqlite-component-probe
+```
+
+After building, flash only a board with verified 8 MiB flash:
+
+```sh
+pio run -d experiments/sqlite-component-probe -t upload
+pio device monitor -b 115200
+```
+
+Expected serial marker:
+
+```
+SQLITE_LITTLEFS_PROBE_PASS
+```
+
+This smoke test does not establish performance, long-term flash wear, physical
+power-loss durability, or compatibility with the current 4 MiB production
+partition. It only establishes that the selected component, framework, Arduino
+LittleFS mount, and basic SQLite operations can be built and exercised together.
