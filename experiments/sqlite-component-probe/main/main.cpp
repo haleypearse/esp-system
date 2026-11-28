@@ -1,4 +1,5 @@
 #include <Arduino.h>
+#include <cstring>
 #include <LittleFS.h>
 
 #include "esp_err.h"
@@ -91,7 +92,7 @@ bool runDatabaseProbe() {
     int64_t jsonValid = 0;
     if (ok) {
         error = esp_sqlite3_query_int64(
-            database, "SELECT json_valid('{\\\"probe\\\":true}');", &jsonValid);
+            database, "SELECT json_valid('{\\"probe\\":true}');", &jsonValid);
         if (error != ESP_OK) {
             logFailure("JSON function query", error);
             ok = false;
