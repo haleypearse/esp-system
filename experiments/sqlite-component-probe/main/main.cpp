@@ -92,7 +92,7 @@ bool runDatabaseProbe() {
     int64_t jsonValid = 0;
     if (ok) {
         error = esp_sqlite3_query_int64(
-            database, "SELECT json_valid('{\\"probe\\":true}');", &jsonValid);
+            database, "SELECT json_valid(char(123)||char(34)||'probe'||char(34)||':true'||char(125));", &jsonValid);
         if (error != ESP_OK) {
             logFailure("JSON function query", error);
             ok = false;
