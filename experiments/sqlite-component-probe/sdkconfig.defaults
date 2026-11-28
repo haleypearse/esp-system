@@ -9,3 +9,10 @@ CONFIG_ESP_SQLITE3_SELFTEST=n
 CONFIG_ESP_SQLITE3_CACHE_KIB=8
 CONFIG_ESP_SQLITE3_PAGE_SIZE=4096
 CONFIG_ESP_SQLITE3_SYNCHRONOUS_FULL=y
+
+# Arduino is used as an ESP-IDF component with app_main(); do not auto-start setup/loop.
+CONFIG_AUTOSTART_ARDUINO=n
+CONFIG_FREERTOS_HZ=1000
+
+# Use the IDF LittleFS component directly (same VFS-backed filesystem layer).
+CONFIG_LITTLEFS_MAX_PARTITIONS=2
