@@ -1,10 +1,11 @@
-#include <Arduino.h>
 #include <cstring>
 
 #include "esp_err.h"
 #include "esp_littlefs.h"
 #include "esp_log.h"
 #include "esp_sqlite3.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 namespace {
 
@@ -135,7 +136,6 @@ bool runDatabaseProbe() {
 } // namespace
 
 extern "C" void app_main(void) {
-    initArduino();
     ESP_LOGI(TAG, "Starting SQLite + LittleFS VFS integration probe");
 
     esp_vfs_littlefs_conf_t filesystem = {};
@@ -171,8 +171,6 @@ extern "C" void app_main(void) {
         logFailure("esp_vfs_littlefs_unregister", unmountError);
     }
 
-    // Keep the application alive for serial inspection. This is a smoke-test
-    // firmware only; it does not start Wi-Fi, OTA, or the normal application.
     while (true) {
         vTaskDelay(pdMS_TO_TICKS(10000));
     }
