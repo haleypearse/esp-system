@@ -86,17 +86,23 @@ Do not resize the 4 MiB profile just to make SQLite fit. A larger flash part or 
 
 ## Framework and component compatibility
 
-There is a concrete integration issue in the current repository configuration. The Wi-Fi application template uses PlatformIO `espressif32 ^6.12.0` with `framework = arduino`; that Arduino package is 2.0.17 based on ESP-IDF 4.4.7. The newer `chunlinboss/esp_sqlite3` Component Registry package (currently 0.3.3) declares ESP-IDF 5.x–6.x support, so it is not a drop-in dependency for the current Arduino build. It is a third-party component hosted in the Espressif Component Registry, not a core ESP-IDF component.
+There is a concrete compatibility boundary in the current application configuration. The Wi-Fi application template uses PlatformIO `espressif32 ^6.12.0` with `framework = arduino`; that build uses Arduino-ESP32 2.0.17 based on ESP-IDF 4.4.7. The newer `chunlinboss/esp_sqlite3` Component Registry package (currently 0.3.3) requires ESP-IDF 5.5 or later, so it is not a drop-in dependency for the current build. It is a third-party component hosted in the Espressif Component Registry, not a core ESP-IDF component.
 
-Its published measurements are useful as a warning about scale, not as a prediction for our boards: the component maintainer reports a minimal static-library footprint of roughly 368 KiB and an example firmware around 582 KiB on an ESP32-C5 / ESP-IDF 6.1 configuration, and recommends 8 MiB or more for an integrated application. Those figures need to be reproduced on our actual ESP32, C6 and S3 targets before drawing conclusions.
+A viable framework-upgrade route is now available. The community-maintained Pioarduino platform release `55.03.313` pairs Arduino-ESP32 3.3.13 with ESP-IDF 5.5.6, satisfying the SQLite component's declared minimum. An isolated PlatformIO probe is being built with Arduino as an ESP-IDF component and the managed `joltwallet/littlefs` VFS component. This is deliberately separate from the production application configuration. Pioarduino is a community-maintained PlatformIO platform rather than the official PlatformIO Espressif32 platform, so adopting it is a framework/toolchain decision that must be validated across the complete System and application codebase.
 
-There are older ESP-IDF SQLite ports, including ports that document LittleFS, but their SQLite version, omitted features, file locking, transaction recovery and target compatibility need review. The likely options are:
+The official PlatformIO Espressif32 8.0.0 release also ships Arduino-ESP32 3.3.12 based on ESP-IDF 5.5.5, but its default ESP-IDF framework package is IDF 6.1. In our first mixed-framework probe, the advertised optional IDF 5.5.5 package coordinate did not resolve from the PlatformIO registry. The Pioarduino release currently provides the more explicit matched Arduino/IDF combination for this experiment.
 
-1. test an older compatible port on the current IDF 4.4.7 Arduino build;
-2. make a separate PlatformIO/Arduino-core upgrade branch and test the newer component there; or
-3. keep SQLite in the host prototype while the on-device backend remains behind the same interface until the target dependency is proven.
+Its published measurements are useful as a warning about scale, not as a prediction for our boards: the SQLite component maintainer reports a MINIMAL static-library footprint of roughly 432 KiB and an example firmware around 648 KiB on an ESP32-C5 / ESP-IDF 6.1 configuration, and recommends 8 MiB or more for an integrated application. Those figures need to be reproduced on our actual classic ESP32, C6 and S3 targets before drawing conclusions.
 
-Do not silently upgrade the framework as part of the telemetry change. Arduino-core and ESP-IDF changes affect the whole device project and deserve their own build/hardware validation.
+The older Arduino SQLite library is easier to add through `lib_deps`, but its own documentation says file locking is not implemented. That makes it a poor choice for the persistent telemetry database, where rollback-journal correctness and recovery matter. Older ESP-IDF ports also exist, but their SQLite versions and locking/recovery implementations are less attractive than validating the newer component on a supported IDF.
+
+The preferred sequence is:
+1. build and inspect the isolated matched Pioarduino + SQLite + LittleFS probe;
+2. if it builds, flash a non-production test device and exercise database creation, reopen, transactions, low-space behaviour and reset recovery;
+3. assess the changes required to migrate ESP System and the cold-storage app from Arduino 2.x/IDF 4.4 to Arduino 3.x/IDF 5.5;
+4. only then decide whether to adopt the new toolchain, carry a backport of the component, or retain a custom append-only backend behind the same storage interface.
+
+Do not silently upgrade the framework as part of the telemetry change. Arduino-core and ESP-IDF changes affect the entire device project and deserve their own build/hardware validation.
 
 ## First validation sequence
 
