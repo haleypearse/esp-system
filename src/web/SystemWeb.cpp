@@ -96,6 +96,7 @@ const char* storeResultName(Telemetry::StoreResult result)
 }
 
 struct SeriesJsonContext {
+    explicit SeriesJsonContext(String& value) : body(value) {}
     String& body;
     bool first = true;
 };
