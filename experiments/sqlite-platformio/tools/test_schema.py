@@ -33,8 +33,12 @@ def extract_migrations() -> list[tuple[int, str]]:
     ):
         version = int(block_match.group(1))
         block = block_match.group(2)
-        literals = re.findall(r'^\s*("(?:\.|[^"\])*")\s*$', block, re.MULTILINE)
-        sql = "".join(ast.literal_eval(literal) for literal in literals)
+        literals = [
+            ast.literal_eval(line.strip())
+            for line in block.splitlines()
+            if line.strip().startswith('"') and line.strip().endswith('"')
+        ]
+        sql = "".join(literals)
         if not sql.strip():
             raise RuntimeError(f"Migration {version} has no SQL")
         migrations.append((version, sql))
