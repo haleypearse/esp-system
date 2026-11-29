@@ -1,0 +1,2 @@
+# Explicit image-header flash size for the 4 MiB C3 laboratory environment.
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
