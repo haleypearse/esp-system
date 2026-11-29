@@ -101,7 +101,8 @@ On boot the probe:
    These have monotonic time and a boot ID but NULL UTC because this isolated
    probe does not synchronize a wall clock.
 7. Verifies the indexed time-range query, typed record counts, valid JSON,
-   NULL timestamp behaviour and rejection of a duplicate sequence.
+   NULL timestamp behaviour, explicitly invalid NULL values and rejection of
+   duplicate numeric and event sequence numbers.
 8. Runs `VACUUM` to exercise SQLite file truncation; records the VFS read/write,
    `fsync`, `ftruncate` and lock counters.
 9. Closes and reopens the database, runs `integrity_check`, then repeats the
