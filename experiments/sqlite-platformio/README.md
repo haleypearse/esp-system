@@ -8,16 +8,20 @@ Cold Storage firmware.
 ## Why a separate project
 
 The production ESP System library currently builds as an Arduino library.
-The candidate `chunlinboss/esp_sqlite3` component requires ESP-IDF 5.5 or
-newer. PlatformIO's `espressif32@8.0.0` provides an ESP-IDF 6.1 environment,
-so this probe uses PlatformIO with the native ESP-IDF framework. This preserves
-PlatformIO as the build/deployment tool while allowing the database component
-to be evaluated against its supported SDK range.
+The candidate `chunlinboss/esp_sqlite3` component declares ESP-IDF 5.5+ and
+publishes validation on ESP-IDF 5.5.4 and 6.1. PlatformIO's
+`espressif32@8.0.0` provides an ESP-IDF 6.1 environment, so this probe uses
+PlatformIO with the native ESP-IDF framework. The project manifest requires
+the tested baseline of IDF 5.5.4 rather than unnecessarily pinning the
+component to IDF 6.1.
 
 This is deliberately not an immediate migration of the existing application to
-Arduino-ESP32 3.x or 4.x. Once the component and VFS are validated, we can
-decide whether to use Arduino as an ESP-IDF component, move selected services
-to native IDF, or use another backend.
+a newer Arduino core. A promising follow-up is a PlatformIO hybrid environment
+with `framework = arduino, espidf`, using Arduino as an ESP-IDF component. That
+could retain the Arduino application API while making ESP-IDF Component Manager
+dependencies available. It is a framework migration and is not validated by
+this native-IDF probe; it should be a separate compile/test gate before
+modifying Cold Storage.
 
 ## Targets
 
@@ -129,9 +133,9 @@ the classic ESP32 and 754 KB for the C3; the 4 MB C3 laboratory app partition
 is 2 MiB. Those builds emitted ESP-IDF warnings that the configured image
 header still selected 2 MB, so their size figures are preliminary and do not
 constitute final 4/8 MiB validation. The corrected per-environment sdkconfig
-selection, host schema contract test, and runtime VFS checks are pending CI.
-These image sizes also do not represent runtime heap use or a production
-application budget.
+selection and host schema contract test pass in CI. The firmware probe checks
+VFS sync and truncate counters when actually run on a board; that physical
+runtime validation remains outstanding.
 
 The next validation is physical execution on the classic ESP32 and a C3, then
 repeated power cycles without erase. After that, add a controlled reset during
