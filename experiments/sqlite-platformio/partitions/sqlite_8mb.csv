@@ -1,0 +1,11 @@
+# Dedicated SQLite probe profile: 8 MiB flash.
+# Two 2.5 MiB OTA slots, ~2.875 MiB LittleFS, 64 KiB coredump.
+# This is a laboratory layout; it is not an automatic migration for deployed devices.
+# Name,     Type, SubType, Offset,   Size,     Flags
+nvs,        data, nvs,     0x9000,   0x4000,
+otadata,    data, ota,     0xD000,   0x2000,
+phy_init,   data, phy,     0xF000,   0x1000,
+ota_0,      app,  ota_0,   0x10000,  0x280000,
+ota_1,      app,  ota_1,   0x290000, 0x280000,
+storage,    data, littlefs,0x510000, 0x2E0000,
+coredump,   data, coredump,0x7F0000, 0x10000,
