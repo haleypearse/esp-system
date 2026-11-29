@@ -61,6 +61,22 @@ struct StorageStats {
     uint64_t filesystemUsedBytes = 0;
 };
 
+// Optional, cumulative diagnostics for the most recent provider lifetime.
+// "Source units" are backend-defined (for example CSV files or database
+// segments); providers that do not expose this information may leave them zero.
+struct StoreDiagnostics {
+    uint64_t readOperations = 0;
+    uint64_t sourceUnitsFound = 0;
+    uint64_t sourceUnitsRead = 0;
+    uint64_t recordsExamined = 0;
+    uint64_t recordsRejected = 0;
+    uint64_t recordsReturned = 0;
+    uint64_t invalidValues = 0;
+    uint16_t lastSeriesId = 0;
+    StoreResult lastResult = StoreResult::NotSupported;
+    char lastMessage[128] = {};
+};
+
 // Return true to continue iteration, false to stop early.
 using SeriesVisitor = bool (*)(void* context, const SeriesDescriptor& series);
 using SampleVisitor = bool (*)(void* context, const StoredSample& sample);
@@ -74,6 +90,10 @@ public:
                                      SampleVisitor visitor,
                                      void* context) const = 0;
     virtual StorageStats stats() const = 0;
+
+    // Optional provider diagnostics. The default marks this capability as
+    // unsupported, preserving compatibility for simple stores.
+    virtual StoreDiagnostics diagnostics() const { return StoreDiagnostics{}; }
 };
 
 } // namespace Telemetry

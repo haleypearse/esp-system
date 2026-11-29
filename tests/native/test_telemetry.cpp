@@ -36,6 +36,15 @@ NumericObservation sample(double value, uint64_t ms, uint16_t quality = 0) {
     return o;
 }
 
+void testStoreDiagnosticsDefaults() {
+    StoreDiagnostics diagnostics;
+    CHECK(diagnostics.readOperations == 0);
+    CHECK(diagnostics.recordsExamined == 0);
+    CHECK(diagnostics.lastSeriesId == 0);
+    CHECK(diagnostics.lastResult == StoreResult::NotSupported);
+    CHECK(diagnostics.lastMessage[0] == '\0');
+}
+
 void testStoreQueryDefaults() {
     SampleQuery query;
     CHECK(query.seriesId == 0);
@@ -161,6 +170,7 @@ void testClockDomains() {
 
 int main() {
     testStoreQueryDefaults();
+    testStoreDiagnosticsDefaults();
     testBasicStatistics();
     testInvalidQualityAndNonFinite();
     testMergeUnequalBuckets();

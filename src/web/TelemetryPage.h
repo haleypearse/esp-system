@@ -26,6 +26,10 @@ button:disabled{opacity:.4}
 #chart-wrap{border:1px solid #888;padding:10px 8px 4px}
 canvas{display:block;width:100%;height:310px}
 #message{min-height:1.4em;font-size:.88rem;margin:8px 0}
+#diagnostics{border-top:1px solid #888;margin-top:14px;padding-top:10px;font-size:.84rem}
+#diagnostics h2{font-size:1rem;font-weight:600;margin:0 0 5px}
+#diagnostic-status{font-weight:600}
+#diagnostic-metrics{opacity:.76;margin-top:4px;line-height:1.55}
 table{width:100%;border-collapse:collapse;margin-top:18px;font-size:.88rem}
 th,td{text-align:left;padding:6px 8px;border-bottom:1px solid #888;vertical-align:top}
 th{font-weight:600}
@@ -33,7 +37,7 @@ td.numeric{text-align:right;font-variant-numeric:tabular-nums}
 code{font-family:ui-monospace,SFMono-Regular,monospace}
 .actions{display:flex;gap:8px;align-items:center}
 body.compact{margin:8px auto;padding:0 8px}
-body.compact h1,body.compact #summary{display:none}
+body.compact h1,body.compact #summary,body.compact #diagnostics{display:none}
 @media(max-width:620px){body{margin:14px auto}.toolbar{align-items:stretch}.toolbar label{flex:1 1 140px}canvas{height:230px}table{font-size:.78rem}}
 </style>
 </head>
@@ -61,6 +65,11 @@ body.compact h1,body.compact #summary{display:none}
   </div>
 </div>
 <div id="summary" aria-live="polite"></div>
+<section id="diagnostics" aria-live="polite">
+  <h2>Store reader diagnostics</h2>
+  <div id="diagnostic-status">Diagnostics will appear after the first query.</div>
+  <div id="diagnostic-metrics" class="muted"></div>
+</section>
 <div id="chart-wrap"><canvas id="chart" aria-label="Selected telemetry series chart"></canvas></div>
 <div id="message" role="status"></div>
 <table>
@@ -193,6 +202,21 @@ body.compact h1,body.compact #summary{display:none}
       encodeURIComponent(seriesId) + '&limit=0';
   }
 
+  function renderDiagnostics(d) {
+    if (!d) return;
+    const status = d.last_result || 'unknown';
+    const message = d.last_message || 'No provider-specific detail was supplied.';
+    el('diagnostic-status').textContent = 'Last store result: ' + status + ' — ' + message;
+    el('diagnostic-metrics').textContent =
+      'Read operations: ' + d.read_operations +
+      ' · source units found/read: ' + d.source_units_found + '/' + d.source_units_read +
+      ' · records examined/rejected: ' + d.records_examined + '/' + d.records_rejected +
+      ' · records returned: ' + d.records_returned +
+      ' · invalid values: ' + d.invalid_values +
+      ' · last series ID: ' + d.last_series_id +
+      ' (cumulative since boot)';
+  }
+
   async function loadSamples(beforeId) {
     const seriesId = el('series').value;
     if (!seriesId) return;
@@ -204,9 +228,7 @@ body.compact h1,body.compact #summary{display:none}
       const response = await fetch('/api/telemetry/samples?' + query.toString(), {cache:'no-store'});
       const data = await response.json();
       if (!response.ok) throw new Error(data.message || ('HTTP ' + response.status));
-      if (data.store_result && data.store_result !== 'ok') {
-        throw new Error('Storage query returned ' + data.store_result);
-      }
+      renderDiagnostics(data.diagnostics);
       currentPage = Array.isArray(data.samples) ? data.samples : [];
       oldestId = data.oldest_id || null;
       const descriptor = descriptors.find(d => String(d.id) === String(seriesId));
@@ -219,7 +241,15 @@ body.compact h1,body.compact #summary{display:none}
         data.storage.data_bytes + ' bytes; filesystem ' +
         data.storage.filesystem_used_bytes + ' / ' +
         data.storage.filesystem_total_bytes + ' bytes used.';
-      el('message').textContent = currentPage.length ? '' : 'No observations in this series yet.';
+      if (data.store_result && data.store_result !== 'ok') {
+        el('message').textContent = 'Storage query ended with ' + data.store_result +
+          (data.diagnostics && data.diagnostics.last_message
+            ? ': ' + data.diagnostics.last_message : '.');
+      } else {
+        el('message').textContent = currentPage.length ? '' :
+          (data.diagnostics && data.diagnostics.last_message
+            ? data.diagnostics.last_message : 'No observations in this series yet.');
+      }
     } catch (error) {
       el('message').textContent = 'Unable to load telemetry: ' + error.message;
     }
