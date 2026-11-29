@@ -21,7 +21,7 @@ static const int64_t kRangeStartMs = INT64_C(1764000064000);
 static const int64_t kRangeEndMs = INT64_C(1764000128000);
 static const int64_t kExpectedRangeRows = 64;
 static const uint32_t kSeedBootId = UINT32_C(0x51A7E001);
-static const uint16_t kTimeUncertainFlag = UINT16_C(1u << 6);
+static const uint16_t kTimeUncertainFlag = (uint16_t)(1u << 6);
 
 static const esp_sqlite3_migration_t kMigrations[] = {
     {
@@ -518,17 +518,6 @@ static esp_err_t record_current_boot(esp_sqlite3_t *db, uint32_t *out_boot_id)
     ESP_LOGI(TAG, "recorded current boot_id=%" PRIu32
                    " monotonic_ms=%" PRId64,
              boot_id, monotonic_ms);
-    return ESP_OK;
-}
-
-static esp_err_t verify_seed_count(esp_sqlite3_t *db)
-{
-    int64_t count = 0;
-    RETURN_IF_ERROR(esp_sqlite3_query_int64(
-        db,
-        "SELECT COUNT(*) FROM numeric_observations "
-        "WHERE series_id=2 AND boot_id=1369956353"@,
-        &count));
     return ESP_OK;
 }
 
