@@ -362,13 +362,42 @@ rollback:
     return err;
 }
 
-static uint32_t make_boot_id(void)
+static esp_err_t make_boot_id(esp_sqlite3_t *db, uint32_t *out_boot_id)
 {
-    uint32_t boot_id = 0;
-    while (boot_id == 0 || boot_id == kSeedBootId) {
-        boot_id = esp_random();
+    static const char *sql =
+        "SELECT 1 FROM boot_sessions WHERE boot_id=? LIMIT 1";
+
+    // A 32-bit boot ID is sufficient for the current portable telemetry type,
+    // but check the retained ledger so a random collision cannot merge two
+    // monotonic clock domains.
+    for (unsigned attempt = 0; attempt < 16; ++attempt) {
+        const uint32_t candidate = esp_random();
+        if (candidate == 0 || candidate == kSeedBootId) continue;
+
+        sqlite3_stmt *stmt = NULL;
+        esp_err_t err = esp_sqlite3_prepare(db, sql, &stmt);
+        if (err != ESP_OK) return err;
+
+        err = esp_sqlite3_bind_int64(stmt, 1, (int64_t)candidate);
+        if (err != ESP_OK) return finish_statement(stmt, err);
+
+        const int rc = esp_sqlite3_step(stmt);
+        const bool already_used = (rc == SQLITE_ROW);
+        if (rc != SQLITE_ROW && rc != SQLITE_DONE) {
+            return finish_statement(stmt, esp_sqlite3_rc_to_esp_err(rc));
+        }
+
+        err = finish_statement(stmt, ESP_OK);
+        if (err != ESP_OK) return err;
+
+        if (!already_used) {
+            *out_boot_id = candidate;
+            return ESP_OK;
+        }
     }
-    return boot_id;
+
+    ESP_LOGE(TAG, "could not allocate a unique 32-bit boot ID");
+    return ESP_ERR_INVALID_STATE;
 }
 
 static esp_err_t insert_boot_session(esp_sqlite3_t *db,
@@ -503,10 +532,12 @@ static esp_err_t insert_boot_event(esp_sqlite3_t *db,
 
 static esp_err_t record_current_boot(esp_sqlite3_t *db, uint32_t *out_boot_id)
 {
-    const uint32_t boot_id = make_boot_id();
+    uint32_t boot_id = 0;
+    esp_err_t err = make_boot_id(db, &boot_id);
+    if (err != ESP_OK) return err;
     const int64_t monotonic_ms = esp_timer_get_time() / 1000;
 
-    esp_err_t err = esp_sqlite3_begin(db);
+    err = esp_sqlite3_begin(db);
     if (err != ESP_OK) return err;
 
     err = insert_boot_session(db, boot_id, monotonic_ms);
