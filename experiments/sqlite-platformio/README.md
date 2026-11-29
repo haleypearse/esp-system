@@ -74,15 +74,29 @@ On boot the probe:
 2. Initializes SQLite with a 4 KiB page size, 8 KiB page cache,
    rollback-journal (`DELETE`) mode and `synchronous=FULL`.
 3. Applies schema version 1 using `PRAGMA user_version` migrations.
-4. Inserts four test series and a repeatable batch of numeric observations.
-5. Queries an indexed time interval and verifies the exact row count.
-6. Stores one observation with NULL UTC to exercise pre-clock-sync semantics.
-7. Closes and reopens the database, runs `integrity_check`, then repeats the
-   range query.
-8. Reports database size and LittleFS usage over the serial console.
+4. Applies schema version 2, adding boot sessions, integer observations,
+   state transitions, discrete events, clock anchors and sparse JSON extension
+   fields. The schema is split by observation semantics rather than putting
+   unlike data into one wide table.
+5. Inserts a deterministic fixture using prepared statements in one
+   transaction. A partial unique index on (series, boot, sequence) makes the
+   fixture idempotent: rows are never deleted or duplicated on later boots.
+6. Records a new boot session, four numeric observations, one integer
+   observation, one state transition and one event in a single transaction.
+   These have monotonic time and a boot ID but NULL UTC because this isolated
+   probe does not synchronize a wall clock.
+7. Verifies the indexed time-range query, typed record counts, valid JSON,
+   NULL timestamp behaviour and rejection of a duplicate sequence.
+8. Closes and reopens the database, runs `integrity_check`, then repeats the
+   queries and reports SQLite pragmas, database size, LittleFS usage, SQLite
+   allocator statistics and free heap.
 
-The test batch is recreated on each boot; this keeps the probe deterministic.
-It is not a retention or power-interruption benchmark.
+Do not erase flash between runs. Each new boot should append one boot-session
+record and its associated observations while preserving the original fixture.
+This gives a straightforward manual persistence test: upload once, note the
+boot count, power-cycle the board without erasing flash, and verify that the
+boot count increments while the fixture count remains 256 for each numeric
+series. This still does not emulate abrupt power removal during a write.
 
 ## What this does and does not prove
 
@@ -91,11 +105,17 @@ classic ESP32 and C3 architecture targets. It does not prove runtime behaviour
 on those chips. The SQLite component's own published hardware tests are on
 ESP32-C5; classic ESP32 and C3 still need physical board testing.
 
-After the build succeeds, the next validation is to run the probe on the
-classic ESP32 board and, ideally, one C3. Then extend it with sustained writes,
-reset-during-transaction, database-full, repeated reopen, and power-removal
-tests. Do not adopt the component for production based solely on this smoke
-test.
+Current CI has built all three profiles successfully. The measured firmware
+images (before any future application integration) are about 686 KB for the
+classic ESP32 and 754 KB for the C3; the 4 MB C3 laboratory app partition is
+2 MiB and has substantial compile-time headroom. These figures are image sizes,
+not runtime heap use or a production application budget.
+
+The next validation is physical execution on the classic ESP32 and a C3, then
+repeated power cycles without erase. After that, add a controlled reset during
+an open transaction, database-full behaviour, longer sustained writes and
+actual power-removal tests. Do not adopt the component for production based
+solely on CI compilation or this functional smoke test.
 
 The production storage layer should remain behind a backend-neutral interface.
 The portable telemetry types in `src/telemetry` remain the semantic contract;
