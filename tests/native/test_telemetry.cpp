@@ -1,10 +1,14 @@
 #include "telemetry/NumericAggregate.h"
+#include "telemetry/TelemetryStore.h"
+#include <type_traits>
 
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
 
 using namespace EspSystem::Telemetry;
+
+static_assert(std::is_abstract<Store>::value, "Telemetry Store must remain a backend interface");
 
 namespace {
 int failures = 0;
@@ -30,6 +34,17 @@ NumericObservation sample(double value, uint64_t ms, uint16_t quality = 0) {
     o.acquiredAt = stamp(ms);
     o.qualityFlags = quality;
     return o;
+}
+
+void testStoreQueryDefaults() {
+    SampleQuery query;
+    CHECK(query.seriesId == 0);
+    CHECK(query.limit == 250);
+    CHECK(query.beforeRecordId == 0);
+    StoredSample sample;
+    CHECK(sample.valueType == ValueType::Float64);
+    CHECK(sample.hasValue);
+    CHECK(!sample.hasSequence);
 }
 
 void testBasicStatistics() {
@@ -145,6 +160,7 @@ void testClockDomains() {
 } // namespace
 
 int main() {
+    testStoreQueryDefaults();
     testBasicStatistics();
     testInvalidQualityAndNonFinite();
     testMergeUnequalBuckets();

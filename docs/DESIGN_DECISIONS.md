@@ -115,3 +115,32 @@ but does not transform old configuration data for the application.
 The Wi-Fi template is the default for current projects. A future Zigbee-only use case should add a
 separate transport-specific template and provisioning flow rather than pretending the current Wi-Fi
 bootstrap supports it.
+
+
+## 11. Backend-neutral telemetry access
+
+**Chosen:** the management server owns the common browser page, JSON read API and CSV
+export. Applications register an implementation of `Telemetry::Store`; the viewer
+does not know about SQLite, LittleFS paths or application-specific sensor classes.
+
+**Why:** charting, paging, timestamps, quality display and CSV formatting should not
+be reimplemented in each device project. An application can embed the shared page in
+its port-80 dashboard with an iframe and URL parameters while keeping the actual data
+access on the System management origin.
+
+**Contract:** a store enumerates stable series descriptors and streams typed samples.
+Sample queries return newest records first and use a per-series record ID for older-page
+navigation. This avoids treating monotonic clocks from different boots as one timeline.
+A zero query limit is reserved for streamed export. Unsigned counters retain their
+integer representation; invalid values remain null and quality flags remain separate.
+
+**Authentication:** the viewer requires the existing management credentials by
+default. Disabling viewer authentication is an explicit application choice for a
+trusted LAN. The current root/status page remains as before.
+
+**Deferred:** the SQLite probe is not yet a production Store implementation. It uses
+native ESP-IDF 6.1 while the existing Arduino application template is still on the
+Arduino-ESP32 2.x / ESP-IDF 4.4 line. The backend must be adapted or the application
+framework migration staged separately before a registered database can feed this page.
+Events, server-side downsampling, arbitrary time ranges, and dashboard presets are
+future API extensions rather than assumptions in the initial interface.

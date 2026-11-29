@@ -50,6 +50,52 @@ void loop() {
 
 The application can optionally supply a health check and a pre-update safety check.
 
+## Shared telemetry viewer and storage interface
+
+ESP System exposes a backend-neutral read interface in `src/telemetry/TelemetryStore.h`.
+An application can register a store before or after `espSystem.begin()`:
+
+```cpp
+EspSystem::Telemetry::Store& telemetryStore = /* application-owned backend */;
+espSystem.setTelemetryStore(&telemetryStore); // authentication enabled by default
+```
+
+The store must outlive `System`. ESP System then adds a shared read-only viewer at
+`http://<device-hostname>.local:8080/telemetry`, with JSON endpoints for series and
+paged samples and a streamed CSV download at `/api/telemetry/export.csv`. The browser
+page displays one value series at a time, offers older/newer navigation, preserves
+quality flags, and distinguishes UTC timestamps from monotonic timestamps tied to a boot.
+CSV export streams from the backend rather than constructing a complete in-memory file.
+
+The viewer uses the existing management username/password by default. On a trusted
+isolated LAN, an application may explicitly disable viewer authentication:
+
+```cpp
+espSystem.setTelemetryStore(&telemetryStore, false);
+```
+
+An application dashboard can embed the same interface instead of reimplementing charts:
+
+```html
+<iframe title="Storage temperature history"
+        src="http://my-device.local:8080/telemetry?series=cold.storage.temperature&limit=250&compact=1">
+</iframe>
+```
+
+The `series` parameter accepts a stable series key or numeric ID. The page and its API
+remain served by port 8080, so the embedded viewer's data requests are same-origin with
+the frame; the containing application does not need a duplicate telemetry API or chart
+implementation. The application can still provide its own controls and layout around
+the frame.
+
+This is the viewer and backend contract, not a claim that every project already has a
+persistent store. The SQLite PlatformIO experiment under
+`experiments/sqlite-platformio/` is still an isolated native ESP-IDF probe. It has not
+yet been adapted to the current Arduino-ESP32 2.x application build, so Cold Storage
+will show the viewer's explicit "no storage provider" message until an actual backend
+is registered. Event browsing, server-side aggregation and app-defined dashboard
+presets remain later extensions.
+
 ## Temporary Wi-Fi radio suspension
 
 Some hardware peripherals share resources with the Wi-Fi driver. On the classic ESP32,

@@ -62,6 +62,13 @@ public:
     WifiService& wifi() { return _wifi; }
     OtaManager& ota() { return _ota; }
     SystemWeb& web() { return _web; }
+
+    // Register an application-owned telemetry store for the shared management viewer.
+    // The store must outlive System. Authentication is enabled by default.
+    void setTelemetryStore(Telemetry::Store* store,
+                           bool requireAuthentication = true) {
+        _web.setTelemetryStore(store, requireAuthentication);
+    }
     const FirmwareInfo& firmware() const { return _config.firmware; }
 
     void setHealthCheck(OtaManager::HealthCheck fn) { _ota.setHealthCheck(std::move(fn)); }
