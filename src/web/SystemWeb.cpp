@@ -512,8 +512,8 @@ void SystemWeb::handleTelemetrySeries()
     appendUnsigned(body, stats.observationCount);
     body += ",\"event_count\":";
     appendUnsigned(body, stats.eventCount);
-    body += ",\"database_bytes\":";
-    appendUnsigned(body, stats.databaseBytes);
+    body += ",\"data_bytes\":";
+    appendUnsigned(body, stats.dataBytes);
     body += ",\"filesystem_total_bytes\":";
     appendUnsigned(body, stats.filesystemTotalBytes);
     body += ",\"filesystem_used_bytes\":";
@@ -560,8 +560,8 @@ void SystemWeb::handleTelemetrySamples()
     const Telemetry::StorageStats stats = _telemetryStore->stats();
     ending += "\"observation_count\":";
     appendUnsigned(ending, stats.observationCount);
-    ending += ",\"database_bytes\":";
-    appendUnsigned(ending, stats.databaseBytes);
+    ending += ",\"data_bytes\":";
+    appendUnsigned(ending, stats.dataBytes);
     ending += ",\"filesystem_total_bytes\":";
     appendUnsigned(ending, stats.filesystemTotalBytes);
     ending += ",\"filesystem_used_bytes\":";

@@ -56,7 +56,7 @@ struct StorageStats {
     uint64_t seriesCount = 0;
     uint64_t observationCount = 0;
     uint64_t eventCount = 0;
-    uint64_t databaseBytes = 0;
+    uint64_t dataBytes = 0;
     uint64_t filesystemTotalBytes = 0;
     uint64_t filesystemUsedBytes = 0;
 };

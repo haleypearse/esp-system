@@ -214,8 +214,8 @@ body.compact h1,body.compact #summary{display:none}
       updateCsvLink(seriesId);
       el('older').disabled = currentPage.length < limit || !oldestId;
       el('summary').textContent = data.count + ' records in this page; ' +
-        data.storage.observation_count + ' observations stored; database ' +
-        data.storage.database_bytes + ' bytes; filesystem ' +
+        data.storage.observation_count + ' observations stored; stored data ' +
+        data.storage.data_bytes + ' bytes; filesystem ' +
         data.storage.filesystem_used_bytes + ' / ' +
         data.storage.filesystem_total_bytes + ' bytes used.';
       el('message').textContent = currentPage.length ? '' : 'No observations in this series yet.';
