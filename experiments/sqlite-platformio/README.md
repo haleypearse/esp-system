@@ -122,11 +122,15 @@ classic ESP32 and C3 architecture targets. It does not prove runtime behaviour
 on those chips. The SQLite component's own published hardware tests are on
 ESP32-C5; classic ESP32 and C3 still need physical board testing.
 
-Current CI has built all three profiles successfully. The measured firmware
-images (before any future application integration) are about 686 KB for the
-classic ESP32 and 754 KB for the C3; the 4 MB C3 laboratory app partition is
-2 MiB and has substantial compile-time headroom. These figures are image sizes,
-not runtime heap use or a production application budget.
+An earlier compile matrix built all three profiles before the image-header
+flash-size check was added. It measured application images of about 686 KB for
+the classic ESP32 and 754 KB for the C3; the 4 MB C3 laboratory app partition
+is 2 MiB. Those builds emitted ESP-IDF warnings that the configured image
+header still selected 2 MB, so their size figures are preliminary and do not
+constitute final 4/8 MiB validation. The corrected per-environment sdkconfig
+selection, host schema contract test, and runtime VFS checks are pending CI.
+These image sizes also do not represent runtime heap use or a production
+application budget.
 
 The next validation is physical execution on the classic ESP32 and a C3, then
 repeated power cycles without erase. After that, add a controlled reset during
