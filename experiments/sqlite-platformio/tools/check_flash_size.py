@@ -23,7 +23,7 @@ def main() -> None:
         if line.startswith("CONFIG_ESPTOOLPY_FLASHSIZE_") and line.endswith("=y")
     ]
     expected = f"{args.expected_mb}MB"
-    if enabled != [str(args.expected_mb)]:
+    if enabled != [expected]:
         parser.error(
             f"{args.sdkconfig}: expected only CONFIG_ESPTOOLPY_FLASHSIZE_{expected}=y, "
             f"found {enabled or 'no enabled flash-size choice'}"
