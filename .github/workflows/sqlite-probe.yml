@@ -18,6 +18,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Validate SQLite schema and observation semantics on host
+        run: python experiments/sqlite-platformio/tools/test_schema.py
+      - name: Compile SQLite schema test script
+        run: python -m py_compile experiments/sqlite-platformio/tools/test_schema.py
       - name: Install PlatformIO
         run: python -m pip install platformio
       - name: Build 8 MiB classic ESP32 environment
