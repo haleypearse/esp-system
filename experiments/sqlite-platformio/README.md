@@ -48,7 +48,9 @@ The shared sdkconfig defaults explicitly enable `CONFIG_VFS_SUPPORT_DIR`.
 The LittleFS component exposes its POSIX `ftruncate()` adapter only when this
 option is enabled; SQLite's VFS uses `ftruncate()` for database and journal
 file truncation. The same CI check verifies this option so the filesystem
-adapter cannot accidentally be built without that operation. Changing an
+adapter cannot accidentally be built without that operation. The runtime
+probe runs `VACUUM` and checks the SQLite VFS counters for successful
+`fsync()` and `ftruncate()` calls. Changing an
 installed partition table requires a wired/full-flash migration and a recovery
 path; an ordinary app OTA does not change it.
 
@@ -100,7 +102,9 @@ On boot the probe:
    probe does not synchronize a wall clock.
 7. Verifies the indexed time-range query, typed record counts, valid JSON,
    NULL timestamp behaviour and rejection of a duplicate sequence.
-8. Closes and reopens the database, runs `integrity_check`, then repeats the
+8. Runs `VACUUM` to exercise SQLite file truncation; records the VFS read/write,
+   `fsync`, `ftruncate` and lock counters.
+9. Closes and reopens the database, runs `integrity_check`, then repeats the
    queries and reports SQLite pragmas, database size, LittleFS usage, SQLite
    allocator statistics and free heap.
 
