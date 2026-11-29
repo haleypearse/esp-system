@@ -18,7 +18,7 @@ UTC_BASE_MS = 1_764_000_000_000
 def extract_migrations() -> list[tuple[int, str]]:
     source = SOURCE.read_text(encoding="utf-8")
     match = re.search(
-        r"static const esp_sqlite3_migration_t kMigrations\\[\\] = \\{(.*?)\\n\\};",
+        r"static const esp_sqlite3_migration_t kMigrations\[\] = \{(.*?)\n\};",
         source,
         flags=re.DOTALL,
     )
@@ -27,13 +27,13 @@ def extract_migrations() -> list[tuple[int, str]]:
 
     migrations: list[tuple[int, str]] = []
     for block_match in re.finditer(
-        r"\\{\\s*(\\d+)\\s*,(.*?)\\n\\s*\\}",
+        r"\{\s*(\d+)\s*,(.*?)\n\s*\}",
         match.group(1),
         flags=re.DOTALL,
     ):
         version = int(block_match.group(1))
         block = block_match.group(2)
-        literals = re.findall(r'^\\s*("(?:\\.|[^"\\])*")\\s*$', block, re.MULTILINE)
+        literals = re.findall(r'^\s*("(?:\.|[^"\])*")\s*$', block, re.MULTILINE)
         sql = "".join(ast.literal_eval(literal) for literal in literals)
         if not sql.strip():
             raise RuntimeError(f"Migration {version} has no SQL")
