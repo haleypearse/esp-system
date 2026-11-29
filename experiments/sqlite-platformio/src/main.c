@@ -11,6 +11,7 @@
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_sqlite3.h"
+#include "esp_sqlite3_vfs.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "sqlite3.h"
@@ -799,6 +800,22 @@ static esp_err_t inspect_storage(esp_sqlite3_t *db)
              (unsigned)esp_get_minimum_free_heap_size(),
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
 
+    esp_sqlite3_vfs_stats_t vfs = {0};
+    esp_sqlite3_vfs_get_stats(&vfs);
+    ESP_LOGI(TAG,
+             "VFS: open_files=%" PRIu32 " opens=%" PRIu32
+             " reads=%" PRIu32 " writes=%" PRIu32 " fsyncs=%" PRIu32
+             " ftruncates=%" PRIu32 " lock_busy=%" PRIu32,
+             vfs.open_files, vfs.total_opens, vfs.read_ops, vfs.write_ops,
+             vfs.sync_ops, vfs.truncate_ops, vfs.lock_busy);
+    ESP_LOGI(TAG,
+             "VFS bytes: read=%" PRIu64 " written=%" PRIu64,
+             vfs.bytes_read, vfs.bytes_written);
+    if (vfs.sync_ops == 0 || vfs.truncate_ops == 0) {
+        ESP_LOGE(TAG, "expected LittleFS fsync and ftruncate calls were not observed");
+        return ESP_FAIL;
+    }
+
     static const char *explain_sql =
         "EXPLAIN QUERY PLAN "
         "SELECT id FROM numeric_observations "
@@ -839,6 +856,13 @@ static esp_err_t run_probe(void)
     if (err == ESP_OK) err = verify_persistence_counters(db);
     if (err == ESP_OK) err = verify_json_and_null_semantics(db);
     if (err == ESP_OK) err = test_duplicate_sequence_rejection(db);
+    if (err == ESP_OK) {
+        const int64_t vacuum_start_us = esp_timer_get_time();
+        err = esp_sqlite3_vacuum(db);
+        ESP_LOGI(TAG, "VACUUM: result=%s elapsed=%" PRId64 " ms",
+                 esp_err_to_name(err),
+                 (esp_timer_get_time() - vacuum_start_us) / 1000);
+    }
     if (err == ESP_OK) err = inspect_storage(db);
 
     err = close_database(&db, err);
