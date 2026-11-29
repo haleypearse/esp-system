@@ -318,3 +318,13 @@ and generated manifest in the update repository/server. Do not point deployed pr
 `main` branch of this repository.
 
 The included GitHub Action builds both the Wi-Fi bootstrap and the application template against the checked-out library source, then validates the update tools and partition-table bounds. Device-specific application repositories can use the same pattern.
+
+
+### PlatformIO public headers
+
+The library's public headers currently live under `src/` alongside their
+implementation files. `library.json` therefore sets `build.includeDir` to
+`src` and explicitly lists the public telemetry headers. When adding a public
+header that an application includes directly, update the manifest's `headers`
+list as well; otherwise PlatformIO may compile the System library itself while
+an application cannot resolve that nested include.
