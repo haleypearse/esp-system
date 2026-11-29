@@ -1,0 +1,28 @@
+name: SQLite storage probe
+
+on:
+  push:
+    paths:
+      - "experiments/sqlite-platformio/**"
+      - ".github/workflows/sqlite-probe.yml"
+  pull_request:
+    paths:
+      - "experiments/sqlite-platformio/**"
+      - ".github/workflows/sqlite-probe.yml"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install PlatformIO
+        run: python -m pip install platformio
+      - name: Build 8 MiB classic ESP32 environment
+        run: pio run -d experiments/sqlite-platformio -e esp32_sqlite_8mb
+      - name: Build 8 MiB ESP32-C3 environment
+        run: pio run -d experiments/sqlite-platformio -e esp32c3_sqlite_8mb
+      - name: Build 4 MiB ESP32-C3 laboratory environment
+        run: pio run -d experiments/sqlite-platformio -e esp32c3_sqlite_4mb
