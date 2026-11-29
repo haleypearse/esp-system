@@ -257,6 +257,15 @@ The 8 MiB layout preserves the same 64 KiB coredump partition and allocates more
 application slots and filesystem. CI checks both root layouts and the copies included in the
 standalone application template, and rejects tables without coredump storage.
 
+An optional `ota_4mb_sqlite.csv` profile is also provided for constrained local telemetry
+buffers. It keeps dual-slot OTA but reduces each application slot to 1.6875 MiB and expands
+LittleFS to 512 KiB. This is an alternative profile, not the default: use it only after verifying
+that the complete application image fits in **both** OTA slots with margin. A 256 KiB SQLite
+database target is a design ceiling, not a guarantee of 256 KiB usable capacity; journal,
+metadata, filesystem overhead and free-space reserve must be measured on the actual workload.
+The existing `ota_4mb.csv` remains unchanged for applications that need the larger 1.875 MiB
+slots or do not need the larger filesystem.
+
 A partition CSV is used when flashing/building a partition table; an ordinary application `.bin`
 OTA does not write a new table. If a table needs to change on an already provisioned board, schedule
 a partition-table reflash with a recovery path. The new 4 MiB table allocates the final 64 KiB of
