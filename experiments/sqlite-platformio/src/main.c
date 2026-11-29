@@ -8,7 +8,9 @@
 #include "esp_idf_version.h"
 #include "esp_littlefs.h"
 #include "esp_log.h"
+#include "esp_random.h"
 #include "esp_sqlite3.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "sqlite3.h"
 
@@ -18,7 +20,8 @@ static const int64_t kUtcBaseMs = INT64_C(1764000000000);
 static const int64_t kRangeStartMs = INT64_C(1764000064000);
 static const int64_t kRangeEndMs = INT64_C(1764000128000);
 static const int64_t kExpectedRangeRows = 64;
-static const uint32_t kTestBootId = UINT32_C(0x51A7E001);
+static const uint32_t kSeedBootId = UINT32_C(0x51A7E001);
+static const uint16_t kTimeUncertainFlag = UINT16_C(1u << 6);
 
 static const esp_sqlite3_migration_t kMigrations[] = {
     {
@@ -48,26 +51,116 @@ static const esp_sqlite3_migration_t kMigrations[] = {
         "  ON numeric_observations(series_id, utc_ms, id);"
         "CREATE INDEX idx_numeric_monotonic "
         "  ON numeric_observations(series_id, boot_id, monotonic_ms);"
+    },
+    {
+        2,
+        "ALTER TABLE numeric_observations ADD COLUMN extensions_json TEXT "
+        "  CHECK (extensions_json IS NULL OR json_valid(extensions_json));"
+        "CREATE UNIQUE INDEX uq_numeric_sequence "
+        "  ON numeric_observations(series_id, boot_id, sequence) "
+        "  WHERE sequence IS NOT NULL;"
+        "CREATE TABLE boot_sessions ("
+        "  boot_id INTEGER PRIMARY KEY,"
+        "  started_utc_ms INTEGER,"
+        "  started_monotonic_ms INTEGER NOT NULL,"
+        "  reset_reason INTEGER NOT NULL,"
+        "  firmware_build TEXT NOT NULL,"
+        "  extensions_json TEXT CHECK (extensions_json IS NULL OR json_valid(extensions_json))"
+        ");"
+        "CREATE TABLE integer_observations ("
+        "  id INTEGER PRIMARY KEY,"
+        "  series_id INTEGER NOT NULL REFERENCES series(id),"
+        "  utc_ms INTEGER,"
+        "  monotonic_ms INTEGER NOT NULL,"
+        "  boot_id INTEGER NOT NULL,"
+        "  sequence INTEGER,"
+        "  value INTEGER NOT NULL,"
+        "  quality_flags INTEGER NOT NULL DEFAULT 0,"
+        "  extensions_json TEXT CHECK (extensions_json IS NULL OR json_valid(extensions_json))"
+        ");"
+        "CREATE UNIQUE INDEX uq_integer_sequence "
+        "  ON integer_observations(series_id, boot_id, sequence) "
+        "  WHERE sequence IS NOT NULL;"
+        "CREATE INDEX idx_integer_utc "
+        "  ON integer_observations(series_id, utc_ms, id);"
+        "CREATE TABLE state_transitions ("
+        "  id INTEGER PRIMARY KEY,"
+        "  series_id INTEGER NOT NULL REFERENCES series(id),"
+        "  utc_ms INTEGER,"
+        "  monotonic_ms INTEGER NOT NULL,"
+        "  boot_id INTEGER NOT NULL,"
+        "  sequence INTEGER,"
+        "  value INTEGER NOT NULL,"
+        "  quality_flags INTEGER NOT NULL DEFAULT 0,"
+        "  extensions_json TEXT CHECK (extensions_json IS NULL OR json_valid(extensions_json))"
+        ");"
+        "CREATE UNIQUE INDEX uq_state_sequence "
+        "  ON state_transitions(series_id, boot_id, sequence) "
+        "  WHERE sequence IS NOT NULL;"
+        "CREATE INDEX idx_state_time "
+        "  ON state_transitions(series_id, utc_ms, id);"
+        "CREATE TABLE events ("
+        "  id INTEGER PRIMARY KEY,"
+        "  event_id INTEGER NOT NULL,"
+        "  code INTEGER NOT NULL,"
+        "  severity INTEGER NOT NULL,"
+        "  utc_ms INTEGER,"
+        "  monotonic_ms INTEGER NOT NULL,"
+        "  boot_id INTEGER NOT NULL,"
+        "  source_id INTEGER NOT NULL,"
+        "  sequence INTEGER,"
+        "  payload_json TEXT CHECK (payload_json IS NULL OR json_valid(payload_json))"
+        ");"
+        "CREATE INDEX idx_events_utc "
+        "  ON events(utc_ms, id);"
+        "CREATE INDEX idx_events_boot "
+        "  ON events(boot_id, monotonic_ms);"
+        "CREATE TABLE clock_anchors ("
+        "  id INTEGER PRIMARY KEY,"
+        "  boot_id INTEGER NOT NULL REFERENCES boot_sessions(boot_id),"
+        "  monotonic_ms INTEGER NOT NULL,"
+        "  utc_ms INTEGER NOT NULL,"
+        "  uncertainty_ms INTEGER NOT NULL,"
+        "  source_id INTEGER NOT NULL,"
+        "  quality_flags INTEGER NOT NULL DEFAULT 0,"
+        "  UNIQUE(boot_id, monotonic_ms)"
+        ");"
     }
 };
 
-#define RETURN_IF_ERROR(expr)                         \
-    do {                                               \
-        const esp_err_t _err = (expr);                 \
-        if (_err != ESP_OK) {                          \
-            ESP_LOGE(TAG, "%s failed: %s", #expr,     \
-                     esp_err_to_name(_err));            \
-            return _err;                               \
-        }                                              \
+#define RETURN_IF_ERROR(expr)                          \
+    do {                                                \
+        const esp_err_t _err = (expr);                  \
+        if (_err != ESP_OK) {                           \
+            ESP_LOGE(TAG, "%s failed: %s", #expr,      \
+                     esp_err_to_name(_err));             \
+            return _err;                                \
+        }                                               \
     } while (0)
+
+static esp_err_t step_done(esp_sqlite3_t *db, sqlite3_stmt *stmt)
+{
+    const int rc = esp_sqlite3_step(stmt);
+    if (rc == SQLITE_DONE) return ESP_OK;
+
+    ESP_LOGE(TAG, "SQL step failed: %s (%d)",
+             sqlite3_errmsg(esp_sqlite3_handle(db)), rc);
+    return esp_sqlite3_rc_to_esp_err(rc);
+}
+
+static esp_err_t finish_statement(sqlite3_stmt *stmt, esp_err_t prior_error)
+{
+    const esp_err_t close_error = esp_sqlite3_finalize(stmt);
+    return prior_error == ESP_OK ? close_error : prior_error;
+}
 
 static esp_err_t mount_storage(void)
 {
     const esp_vfs_littlefs_conf_t fs_config = {
         .base_path = "/db",
         .partition_label = "storage",
-        // This is a disposable, separately partitioned lab filesystem only.
-        // Production storage must not silently format itself on a mount error.
+        // Disposable, separately partitioned laboratory filesystem only.
+        // Production storage must never format itself after a mount error.
         .format_if_mount_failed = true,
         .read_only = false,
         .dont_mount = false,
@@ -130,12 +223,16 @@ static esp_err_t apply_schema(esp_sqlite3_t *db)
         "(3,'probe.temperature.c','Probe temperature C','degC',0,0,0,"
         " '{\"source\":\"sqlite-platformio-probe\"}'),"
         "(4,'probe.temperature.d','Probe temperature D','degC',0,0,0,"
-        " '{\"source\":\"sqlite-platformio-probe\"}');"));
+        " '{\"source\":\"sqlite-platformio-probe\"}'),"
+        "(5,'probe.compressor.state','Compressor state','bool',3,1,1,"
+        " '{\"semantics\":\"state-transition\"}'),"
+        "(6,'probe.controller.mode','Controller mode','enum',4,1,3,"
+        " '{\"semantics\":\"integer-observation\"}');"));
 
     int version = 0;
     RETURN_IF_ERROR(esp_sqlite3_get_user_version(db, &version));
     ESP_LOGI(TAG, "schema user_version=%d", version);
-    if (version != 1) {
+    if (version != 2) {
         ESP_LOGE(TAG, "unexpected schema version");
         return ESP_FAIL;
     }
@@ -175,22 +272,22 @@ static esp_err_t bind_sample(sqlite3_stmt *stmt,
     return esp_sqlite3_bind_int(stmt, 7, (int)quality_flags);
 }
 
-static esp_err_t insert_test_batch(esp_sqlite3_t *db)
+static esp_err_t insert_seed_batch(esp_sqlite3_t *db)
 {
     static const char *kInsertSql =
-        "INSERT INTO numeric_observations "
+        "INSERT OR IGNORE INTO numeric_observations "
         "(series_id,utc_ms,monotonic_ms,boot_id,sequence,value,quality_flags) "
         "VALUES(?,?,?,?,?,?,?)";
 
     esp_err_t err = esp_sqlite3_begin(db);
     if (err != ESP_OK) return err;
 
-    err = esp_sqlite3_exec(db, "DELETE FROM numeric_observations;");
-    if (err != ESP_OK) goto rollback;
-
     sqlite3_stmt *stmt = NULL;
     err = esp_sqlite3_prepare(db, kInsertSql, &stmt);
-    if (err != ESP_OK) goto rollback;
+    if (err != ESP_OK) {
+        (void)esp_sqlite3_rollback(db);
+        return err;
+    }
 
     const int64_t start_us = esp_timer_get_time();
     for (int series_id = 1; series_id <= 4; ++series_id) {
@@ -201,19 +298,14 @@ static esp_err_t insert_test_batch(esp_sqlite3_t *db)
                 true,
                 kUtcBaseMs + (int64_t)i * 1000,
                 (int64_t)i * 1000,
-                kTestBootId,
+                kSeedBootId,
                 i,
                 18.0 + (double)series_id * 0.5 + (double)i * 0.01,
                 0);
             if (err != ESP_OK) goto finalize_rollback;
 
-            const int rc = esp_sqlite3_step(stmt);
-            if (rc != SQLITE_DONE) {
-                ESP_LOGE(TAG, "insert step failed: %s (%d)",
-                         sqlite3_errmsg(esp_sqlite3_handle(db)), rc);
-                err = esp_sqlite3_rc_to_esp_err(rc);
-                goto finalize_rollback;
-            }
+            err = step_done(db, stmt);
+            if (err != ESP_OK) goto finalize_rollback;
 
             err = esp_sqlite3_reset(stmt);
             if (err != ESP_OK) goto finalize_rollback;
@@ -222,40 +314,32 @@ static esp_err_t insert_test_batch(esp_sqlite3_t *db)
         }
     }
 
-    // A pre-NTP observation has valid monotonic time but no UTC timestamp.
-    // This is intentional: absence of wall-clock sync must not discard data.
+    // This is a stable fixture row representing a valid monotonic observation
+    // captured before wall-clock synchronization.
     err = bind_sample(stmt, 1, false, 0, 999000,
-                      kTestBootId, 999, 22.5, (uint16_t)(1u << 6));
+                      kSeedBootId, 999, 22.5, kTimeUncertainFlag);
+    if (err != ESP_OK) goto finalize_rollback;
+    err = step_done(db, stmt);
     if (err != ESP_OK) goto finalize_rollback;
 
-    {
-        const int rc = esp_sqlite3_step(stmt);
-        if (rc != SQLITE_DONE) {
-            ESP_LOGE(TAG, "unsynchronized-time insert failed: %s (%d)",
-                     sqlite3_errmsg(esp_sqlite3_handle(db)), rc);
-            err = esp_sqlite3_rc_to_esp_err(rc);
-            goto finalize_rollback;
-        }
-    }
-
-    err = esp_sqlite3_finalize(stmt);
+    err = finish_statement(stmt, ESP_OK);
     stmt = NULL;
     if (err != ESP_OK) goto rollback;
 
     err = esp_sqlite3_commit(db);
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "commit failed: %s", esp_sqlite3_errmsg(db));
+        ESP_LOGE(TAG, "seed commit failed: %s", esp_sqlite3_errmsg(db));
         (void)esp_sqlite3_rollback(db);
         return err;
     }
 
-    ESP_LOGI(TAG, "inserted 1025 observations in %" PRId64 " ms",
+    ESP_LOGI(TAG, "seed fixture checked in %" PRId64 " ms (idempotent; no rows deleted)",
              (esp_timer_get_time() - start_us) / 1000);
     return ESP_OK;
 
 finalize_rollback:
     if (stmt != NULL) {
-        (void)esp_sqlite3_finalize(stmt);
+        (void)finish_statement(stmt, ESP_OK);
         stmt = NULL;
     }
 rollback:
@@ -263,45 +347,222 @@ rollback:
     return err;
 }
 
-static esp_err_t verify_range_query(esp_sqlite3_t *db)
+static uint32_t make_boot_id(void)
 {
-    static const char *kRangeSql =
-        "SELECT COUNT(*), MIN(value), MAX(value) "
-        "FROM numeric_observations "
-        "WHERE series_id=? AND utc_ms>=? AND utc_ms<?";
+    uint32_t boot_id = 0;
+    while (boot_id == 0 || boot_id == kSeedBootId) {
+        boot_id = esp_random();
+    }
+    return boot_id;
+}
+
+static esp_err_t insert_boot_session(esp_sqlite3_t *db,
+                                     uint32_t boot_id,
+                                     int64_t monotonic_ms)
+{
+    static const char *sql =
+        "INSERT INTO boot_sessions "
+        "(boot_id,started_utc_ms,started_monotonic_ms,reset_reason,firmware_build,extensions_json) "
+        "VALUES(?,NULL,?,?,?,?)";
 
     sqlite3_stmt *stmt = NULL;
-    RETURN_IF_ERROR(esp_sqlite3_prepare(db, kRangeSql, &stmt));
+    esp_err_t err = esp_sqlite3_prepare(db, sql, &stmt);
+    if (err != ESP_OK) return err;
 
-    esp_err_t err = esp_sqlite3_bind_int(stmt, 1, 2);
+    err = esp_sqlite3_bind_int64(stmt, 1, (int64_t)boot_id);
+    if (err == ESP_OK) err = esp_sqlite3_bind_int64(stmt, 2, monotonic_ms);
+    if (err == ESP_OK) err = esp_sqlite3_bind_int(stmt, 3, (int)esp_reset_reason());
+    if (err == ESP_OK) err = esp_sqlite3_bind_text(stmt, 4, "sqlite-probe-v2");
     if (err == ESP_OK) {
-        err = esp_sqlite3_bind_int64(stmt, 2, kRangeStartMs);
+        err = esp_sqlite3_bind_text(
+            stmt, 5, "{\"clock\":\"unsynchronized\",\"profile\":\"minimal\"}");
     }
+    if (err == ESP_OK) err = step_done(db, stmt);
+    return finish_statement(stmt, err);
+}
+
+static esp_err_t insert_boot_numeric_samples(esp_sqlite3_t *db,
+                                             uint32_t boot_id,
+                                             int64_t monotonic_ms)
+{
+    static const char *sql =
+        "INSERT INTO numeric_observations "
+        "(series_id,utc_ms,monotonic_ms,boot_id,sequence,value,quality_flags,extensions_json) "
+        "VALUES(?,NULL,?,?,?,?,?,?)";
+
+    sqlite3_stmt *stmt = NULL;
+    esp_err_t err = esp_sqlite3_prepare(db, sql, &stmt);
+    if (err != ESP_OK) return err;
+
+    for (int series_id = 1; series_id <= 4; ++series_id) {
+        err = esp_sqlite3_bind_int(stmt, 1, series_id);
+        if (err == ESP_OK) err = esp_sqlite3_bind_int64(stmt, 2, monotonic_ms);
+        if (err == ESP_OK) err = esp_sqlite3_bind_int64(stmt, 3, (int64_t)boot_id);
+        if (err == ESP_OK) err = esp_sqlite3_bind_int(stmt, 4, 0);
+        if (err == ESP_OK) {
+            err = esp_sqlite3_bind_double(stmt, 5, 20.0 + (double)series_id * 0.25);
+        }
+        if (err == ESP_OK) err = esp_sqlite3_bind_int(stmt, 6, kTimeUncertainFlag);
+        if (err == ESP_OK) {
+            err = esp_sqlite3_bind_text(
+                stmt, 7, "{\"sample\":\"boot-marker\",\"wall_clock\":false}");
+        }
+        if (err == ESP_OK) err = step_done(db, stmt);
+        if (err != ESP_OK) break;
+
+        err = esp_sqlite3_reset(stmt);
+        if (err == ESP_OK) err = esp_sqlite3_clear_bindings(stmt);
+        if (err != ESP_OK) break;
+    }
+    return finish_statement(stmt, err);
+}
+
+static esp_err_t insert_boot_integer_observation(esp_sqlite3_t *db,
+                                                 uint32_t boot_id,
+                                                 int64_t monotonic_ms)
+{
+    static const char *sql =
+        "INSERT INTO integer_observations "
+        "(series_id,utc_ms,monotonic_ms,boot_id,sequence,value,quality_flags,extensions_json) "
+        "VALUES(6,NULL,?,?,0,1,?,?)";
+
+    sqlite3_stmt *stmt = NULL;
+    esp_err_t err = esp_sqlite3_prepare(db, sql, &stmt);
+    if (err != ESP_OK) return err;
+
+    err = esp_sqlite3_bind_int64(stmt, 1, monotonic_ms);
+    if (err == ESP_OK) err = esp_sqlite3_bind_int64(stmt, 2, (int64_t)boot_id);
+    if (err == ESP_OK) err = esp_sqlite3_bind_int(stmt, 3, kTimeUncertainFlag);
     if (err == ESP_OK) {
-        err = esp_sqlite3_bind_int64(stmt, 3, kRangeEndMs);
+        err = esp_sqlite3_bind_text(stmt, 4, "{\"encoding\":\"integer-enum\"}");
     }
+    if (err == ESP_OK) err = step_done(db, stmt);
+    return finish_statement(stmt, err);
+}
+
+static esp_err_t insert_boot_state_transition(esp_sqlite3_t *db,
+                                              uint32_t boot_id,
+                                              int64_t monotonic_ms)
+{
+    static const char *sql =
+        "INSERT INTO state_transitions "
+        "(series_id,utc_ms,monotonic_ms,boot_id,sequence,value,quality_flags,extensions_json) "
+        "VALUES(5,NULL,?,?,0,0,?,?)";
+
+    sqlite3_stmt *stmt = NULL;
+    esp_err_t err = esp_sqlite3_prepare(db, sql, &stmt);
+    if (err != ESP_OK) return err;
+
+    err = esp_sqlite3_bind_int64(stmt, 1, monotonic_ms);
+    if (err == ESP_OK) err = esp_sqlite3_bind_int64(stmt, 2, (int64_t)boot_id);
+    if (err == ESP_OK) err = esp_sqlite3_bind_int(stmt, 3, kTimeUncertainFlag);
+    if (err == ESP_OK) {
+        err = esp_sqlite3_bind_text(stmt, 4, "{\"transition\":\"initial-state\"}");
+    }
+    if (err == ESP_OK) err = step_done(db, stmt);
+    return finish_statement(stmt, err);
+}
+
+static esp_err_t insert_boot_event(esp_sqlite3_t *db,
+                                   uint32_t boot_id,
+                                   int64_t monotonic_ms)
+{
+    static const char *sql =
+        "INSERT INTO events "
+        "(event_id,code,severity,utc_ms,monotonic_ms,boot_id,source_id,sequence,payload_json) "
+        "VALUES(1,100,1,NULL,?,?,1,0,?)";
+
+    sqlite3_stmt *stmt = NULL;
+    esp_err_t err = esp_sqlite3_prepare(db, sql, &stmt);
+    if (err != ESP_OK) return err;
+
+    err = esp_sqlite3_bind_int64(stmt, 1, monotonic_ms);
+    if (err == ESP_OK) err = esp_sqlite3_bind_int64(stmt, 2, (int64_t)boot_id);
+    if (err == ESP_OK) {
+        err = esp_sqlite3_bind_text(
+            stmt, 3, "{\"name\":\"probe_boot\",\"message\":\"database opened\"}");
+    }
+    if (err == ESP_OK) err = step_done(db, stmt);
+    return finish_statement(stmt, err);
+}
+
+static esp_err_t record_current_boot(esp_sqlite3_t *db, uint32_t *out_boot_id)
+{
+    const uint32_t boot_id = make_boot_id();
+    const int64_t monotonic_ms = esp_timer_get_time() / 1000;
+
+    esp_err_t err = esp_sqlite3_begin(db);
+    if (err != ESP_OK) return err;
+
+    err = insert_boot_session(db, boot_id, monotonic_ms);
+    if (err == ESP_OK) err = insert_boot_numeric_samples(db, boot_id, monotonic_ms);
+    if (err == ESP_OK) err = insert_boot_integer_observation(db, boot_id, monotonic_ms);
+    if (err == ESP_OK) err = insert_boot_state_transition(db, boot_id, monotonic_ms);
+    if (err == ESP_OK) err = insert_boot_event(db, boot_id, monotonic_ms);
+
     if (err != ESP_OK) {
-        (void)esp_sqlite3_finalize(stmt);
+        (void)esp_sqlite3_rollback(db);
+        ESP_LOGE(TAG, "boot activity transaction rolled back: %s",
+                 esp_sqlite3_errmsg(db));
         return err;
     }
+
+    err = esp_sqlite3_commit(db);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "boot activity commit failed: %s", esp_sqlite3_errmsg(db));
+        (void)esp_sqlite3_rollback(db);
+        return err;
+    }
+
+    *out_boot_id = boot_id;
+    ESP_LOGI(TAG, "recorded current boot_id=%" PRIu32
+                   " monotonic_ms=%" PRId64,
+             boot_id, monotonic_ms);
+    return ESP_OK;
+}
+
+static esp_err_t verify_seed_count(esp_sqlite3_t *db)
+{
+    int64_t count = 0;
+    RETURN_IF_ERROR(esp_sqlite3_query_int64(
+        db,
+        "SELECT COUNT(*) FROM numeric_observations "
+        "WHERE series_id=2 AND boot_id=1369956353"@,
+        &count));
+    return ESP_OK;
+}
+
+static esp_err_t verify_range_query(esp_sqlite3_t *db)
+{
+    static const char *sql =
+        "SELECT COUNT(*), MIN(value), MAX(value) "
+        "FROM numeric_observations "
+        "WHERE series_id=? AND boot_id=? AND utc_ms>=? AND utc_ms<?";
+
+    sqlite3_stmt *stmt = NULL;
+    RETURN_IF_ERROR(esp_sqlite3_prepare(db, sql, &stmt));
+
+    esp_err_t err = esp_sqlite3_bind_int(stmt, 1, 2);
+    if (err == ESP_OK) err = esp_sqlite3_bind_int64(stmt, 2, (int64_t)kSeedBootId);
+    if (err == ESP_OK) err = esp_sqlite3_bind_int64(stmt, 3, kRangeStartMs);
+    if (err == ESP_OK) err = esp_sqlite3_bind_int64(stmt, 4, kRangeEndMs);
+    if (err != ESP_OK) return finish_statement(stmt, err);
 
     const int rc = esp_sqlite3_step(stmt);
     if (rc != SQLITE_ROW) {
         ESP_LOGE(TAG, "range query failed: %s (%d)",
                  sqlite3_errmsg(esp_sqlite3_handle(db)), rc);
-        (void)esp_sqlite3_finalize(stmt);
-        return esp_sqlite3_rc_to_esp_err(rc);
+        return finish_statement(stmt, esp_sqlite3_rc_to_esp_err(rc));
     }
 
     const int64_t row_count = sqlite3_column_int64(stmt, 0);
     const double minimum = sqlite3_column_double(stmt, 1);
     const double maximum = sqlite3_column_double(stmt, 2);
-
-    err = esp_sqlite3_finalize(stmt);
+    err = finish_statement(stmt, ESP_OK);
     if (err != ESP_OK) return err;
 
     ESP_LOGI(TAG,
-             "series 2 range [%" PRId64 ", %" PRId64 "): rows=%" PRId64
+             "seed series 2 range [%" PRId64 ", %" PRId64 "): rows=%" PRId64
              " min=%.3f max=%.3f",
              kRangeStartMs, kRangeEndMs, row_count, minimum, maximum);
 
@@ -310,6 +571,141 @@ static esp_err_t verify_range_query(esp_sqlite3_t *db)
                  kExpectedRangeRows);
         return ESP_FAIL;
     }
+    return ESP_OK;
+}
+
+static esp_err_t verify_current_boot(esp_sqlite3_t *db, uint32_t boot_id)
+{
+    sqlite3_stmt *stmt = NULL;
+    static const char *sql =
+        "SELECT "
+        " (SELECT COUNT(*) FROM boot_sessions WHERE boot_id=?),"
+        " (SELECT COUNT(*) FROM numeric_observations WHERE boot_id=?),"
+        " (SELECT COUNT(*) FROM integer_observations WHERE boot_id=?),"
+        " (SELECT COUNT(*) FROM state_transitions WHERE boot_id=?),"
+        " (SELECT COUNT(*) FROM events WHERE boot_id=?),"
+        " (SELECT COUNT(*) FROM numeric_observations WHERE boot_id=? AND utc_ms IS NOT NULL)";
+
+    RETURN_IF_ERROR(esp_sqlite3_prepare(db, sql, &stmt));
+
+    esp_err_t err = ESP_OK;
+    for (int i = 1; i <= 6 && err == ESP_OK; ++i) {
+        err = esp_sqlite3_bind_int64(stmt, i, (int64_t)boot_id);
+    }
+    if (err != ESP_OK) return finish_statement(stmt, err);
+
+    const int rc = esp_sqlite3_step(stmt);
+    if (rc != SQLITE_ROW) return finish_statement(stmt, esp_sqlite3_rc_to_esp_err(rc));
+
+    const int64_t sessions = sqlite3_column_int64(stmt, 0);
+    const int64_t numeric = sqlite3_column_int64(stmt, 1);
+    const int64_t integer = sqlite3_column_int64(stmt, 2);
+    const int64_t states = sqlite3_column_int64(stmt, 3);
+    const int64_t events = sqlite3_column_int64(stmt, 4);
+    const int64_t utc_rows = sqlite3_column_int64(stmt, 5);
+
+    err = finish_statement(stmt, ESP_OK);
+    if (err != ESP_OK) return err;
+
+    ESP_LOGI(TAG, "current boot records: sessions=%" PRId64
+                   " numeric=%" PRId64 " integer=%" PRId64
+                   " states=%" PRId64 " events=%" PRId64
+                   " utc-backed=%" PRId64,
+             sessions, numeric, integer, states, events, utc_rows);
+
+    if (sessions != 1 || numeric != 4 || integer != 1 ||
+        states != 1 || events != 1 || utc_rows != 0) {
+        ESP_LOGE(TAG, "current-boot record verification failed");
+        return ESP_FAIL;
+    }
+    return ESP_OK;
+}
+
+static esp_err_t verify_persistence_counters(esp_sqlite3_t *db)
+{
+    int64_t seed_rows = 0;
+    int64_t boot_count = 0;
+    int64_t typed_rows = 0;
+
+    RETURN_IF_ERROR(esp_sqlite3_query_int64(
+        db,
+        "SELECT COUNT(*) FROM numeric_observations "
+        "WHERE series_id=2 AND boot_id=1369956353",
+        &seed_rows));
+    RETURN_IF_ERROR(esp_sqlite3_query_int64(
+        db, "SELECT COUNT(*) FROM boot_sessions", &boot_count));
+    RETURN_IF_ERROR(esp_sqlite3_query_int64(
+        db,
+        "SELECT (SELECT COUNT(*) FROM integer_observations) + "
+        "(SELECT COUNT(*) FROM state_transitions) + "
+        "(SELECT COUNT(*) FROM events)",
+        &typed_rows));
+
+    ESP_LOGI(TAG, "persisted counters: seed-series-2=%" PRId64
+                   " prior/current boots=%" PRId64
+                   " integer/state/event records=%" PRId64,
+             seed_rows, boot_count, typed_rows);
+
+    if (seed_rows != 256 || boot_count < 1 || typed_rows < 3) {
+        ESP_LOGE(TAG, "persistent database counters are inconsistent");
+        return ESP_FAIL;
+    }
+    return ESP_OK;
+}
+
+static esp_err_t verify_json_and_null_semantics(esp_sqlite3_t *db)
+{
+    int64_t invalid_json_rows = 0;
+    int64_t pre_clock_rows = 0;
+
+    RETURN_IF_ERROR(esp_sqlite3_query_int64(
+        db,
+        "SELECT "
+        " (SELECT COUNT(*) FROM numeric_observations "
+        "  WHERE extensions_json IS NOT NULL AND NOT json_valid(extensions_json)) + "
+        " (SELECT COUNT(*) FROM events "
+        "  WHERE payload_json IS NOT NULL AND NOT json_valid(payload_json))",
+        &invalid_json_rows));
+    RETURN_IF_ERROR(esp_sqlite3_query_int64(
+        db,
+        "SELECT COUNT(*) FROM numeric_observations "
+        "WHERE boot_id=1369956353 AND utc_ms IS NULL",
+        &pre_clock_rows));
+
+    ESP_LOGI(TAG, "JSON validation errors=%" PRId64
+                   " pre-clock observations=%" PRId64,
+             invalid_json_rows, pre_clock_rows);
+    if (invalid_json_rows != 0 || pre_clock_rows < 1) return ESP_FAIL;
+    return ESP_OK;
+}
+
+static esp_err_t test_duplicate_sequence_rejection(esp_sqlite3_t *db)
+{
+    static const char *sql =
+        "INSERT INTO numeric_observations "
+        "(series_id,utc_ms,monotonic_ms,boot_id,sequence,value,quality_flags) "
+        "VALUES(2,1764000000000,0,1369956353,0,99.0,0)";
+
+    const esp_err_t begin_error = esp_sqlite3_begin(db);
+    if (begin_error != ESP_OK) return begin_error;
+
+    sqlite3_stmt *stmt = NULL;
+    esp_err_t err = esp_sqlite3_prepare(db, sql, &stmt);
+    if (err != ESP_OK) {
+        (void)esp_sqlite3_rollback(db);
+        return err;
+    }
+
+    const int rc = esp_sqlite3_step(stmt);
+    (void)esp_sqlite3_finalize(stmt);
+    (void)esp_sqlite3_rollback(db);
+
+    if ((rc & 0xff) != SQLITE_CONSTRAINT) {
+        ESP_LOGE(TAG, "duplicate sequence was not rejected (SQLite rc=%d)", rc);
+        return ESP_FAIL;
+    }
+
+    ESP_LOGI(TAG, "duplicate sequence correctly rejected (SQLite rc=%d)", rc);
     return ESP_OK;
 }
 
@@ -337,21 +733,23 @@ static esp_err_t inspect_storage(esp_sqlite3_t *db)
              "database=%" PRId64 " bytes; LittleFS=%u/%u bytes used",
              database_bytes, (unsigned)used_bytes, (unsigned)total_bytes);
 
-    int64_t unsynchronized_rows = 0;
-    RETURN_IF_ERROR(esp_sqlite3_query_int64(
-        db,
-        "SELECT COUNT(*) FROM numeric_observations WHERE utc_ms IS NULL",
-        &unsynchronized_rows));
-
-    ESP_LOGI(TAG, "observations without UTC=%" PRId64, unsynchronized_rows);
-    if (unsynchronized_rows != 1) return ESP_FAIL;
-
-    static const char *kExplainSql =
+    static const char *explain_sql =
         "EXPLAIN QUERY PLAN "
         "SELECT id FROM numeric_observations "
-        "WHERE series_id=2 AND utc_ms>=1764000064000 AND utc_ms<1764000128000";
-    RETURN_IF_ERROR(esp_sqlite3_query(db, kExplainSql, log_query_plan_row, NULL));
+        "WHERE series_id=2 AND boot_id=1369956353 "
+        "AND utc_ms>=1764000064000 AND utc_ms<1764000128000";
+    RETURN_IF_ERROR(esp_sqlite3_query(db, explain_sql, log_query_plan_row, NULL));
     return ESP_OK;
+}
+
+static esp_err_t close_database(esp_sqlite3_t **db, esp_err_t status)
+{
+    if (*db != NULL) {
+        const esp_err_t close_error = esp_sqlite3_close(*db);
+        *db = NULL;
+        if (status == ESP_OK) status = close_error;
+    }
+    return status;
 }
 
 static esp_err_t run_probe(void)
@@ -362,47 +760,46 @@ static esp_err_t run_probe(void)
              esp_get_idf_version(), ESP_SQLITE3_VERSION_STRING);
 
     esp_sqlite3_t *db = NULL;
-    RETURN_IF_ERROR(open_database(&db));
+    esp_err_t err = open_database(&db);
+    if (err != ESP_OK) return err;
 
-    esp_err_t err = apply_schema(db);
-    if (err != ESP_OK) goto close_database;
+    err = apply_schema(db);
+    if (err == ESP_OK) err = insert_seed_batch(db);
 
-    err = insert_test_batch(db);
-    if (err != ESP_OK) goto close_database;
+    uint32_t current_boot_id = 0;
+    if (err == ESP_OK) err = record_current_boot(db, &current_boot_id);
+    if (err == ESP_OK) err = verify_range_query(db);
+    if (err == ESP_OK) err = verify_current_boot(db, current_boot_id);
+    if (err == ESP_OK) err = verify_persistence_counters(db);
+    if (err == ESP_OK) err = verify_json_and_null_semantics(db);
+    if (err == ESP_OK) err = test_duplicate_sequence_rejection(db);
+    if (err == ESP_OK) err = inspect_storage(db);
 
-    err = verify_range_query(db);
-    if (err != ESP_OK) goto close_database;
+    err = close_database(&db, err);
+    if (err != ESP_OK) return err;
 
-    err = inspect_storage(db);
-    if (err != ESP_OK) goto close_database;
+    // A new SQLite connection verifies that committed data remains available.
+    err = open_database(&db);
+    if (err != ESP_OK) return err;
 
-    RETURN_IF_ERROR(esp_sqlite3_close(db));
-    db = NULL;
-
-    // A fresh connection verifies that schema/data survive close/reopen.
-    RETURN_IF_ERROR(open_database(&db));
-
-    {
-        char integrity_result[128] = {0};
-        err = esp_sqlite3_integrity_check(
-            db, false, integrity_result, sizeof(integrity_result));
-        if (err != ESP_OK) goto close_database;
+    char integrity_result[128] = {0};
+    err = esp_sqlite3_integrity_check(db, false,
+                                     integrity_result, sizeof(integrity_result));
+    if (err == ESP_OK) {
         ESP_LOGI(TAG, "integrity_check: %s", integrity_result);
-        if (strcmp(integrity_result, "ok") != 0) {
-            err = ESP_FAIL;
-            goto close_database;
-        }
+        if (strcmp(integrity_result, "ok") != 0) err = ESP_FAIL;
     }
 
-    err = verify_range_query(db);
+    if (err == ESP_OK) err = verify_range_query(db);
+    if (err == ESP_OK) err = verify_current_boot(db, current_boot_id);
+    if (err == ESP_OK) err = verify_persistence_counters(db);
+    if (err == ESP_OK) err = verify_json_and_null_semantics(db);
 
-close_database:
-    if (db != NULL) {
-        const esp_err_t close_err = esp_sqlite3_close(db);
-        if (err == ESP_OK) err = close_err;
-    }
+    err = close_database(&db, err);
     if (err == ESP_OK) {
         ESP_LOGI(TAG, "SQLITE STORAGE PROBE: PASS");
+        ESP_LOGI(TAG, "Power-cycle the board without erasing flash, then confirm "
+                       "boot_sessions and historical observations continue to accumulate.");
     } else {
         ESP_LOGE(TAG, "SQLITE STORAGE PROBE: FAIL (%s)",
                  esp_err_to_name(err));
@@ -412,7 +809,7 @@ close_database:
 
 void app_main(void)
 {
-    ESP_LOGI(TAG, "Starting isolated SQLite/LittleFS storage probe");
+    ESP_LOGI(TAG, "Starting persistent SQLite/LittleFS storage probe");
     const esp_err_t err = run_probe();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Probe stopped; inspect the first error above");
