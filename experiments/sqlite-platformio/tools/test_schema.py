@@ -33,7 +33,7 @@ def extract_migrations() -> list[tuple[int, str]]:
     ):
         version = int(block_match.group(1))
         block = block_match.group(2)
-        literals = re.findall(r'^\\s*("(?:\\\\.|[^"\\\\])*")\\s*$', block, re.MULTILINE)
+        literals = re.findall(r'^\\s*("(?:\\.|[^"\\])*")\\s*$', block, re.MULTILINE)
         sql = "".join(ast.literal_eval(literal) for literal in literals)
         if not sql.strip():
             raise RuntimeError(f"Migration {version} has no SQL")
@@ -233,6 +233,7 @@ def main() -> None:
     except sqlite3.IntegrityError:
         pass
 
+    db.commit()
     db.execute("BEGIN")
     db.execute(
         "INSERT INTO events "
