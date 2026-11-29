@@ -1,0 +1,2 @@
+# Explicit image-header flash size for both 8 MiB environments.
+CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
