@@ -23,6 +23,7 @@ static const int64_t kRangeStartMs = INT64_C(1764000064000);
 static const int64_t kRangeEndMs = INT64_C(1764000128000);
 static const int64_t kExpectedRangeRows = 64;
 static const uint32_t kSeedBootId = UINT32_C(0x51A7E001);
+static const uint16_t kInvalidValueFlag = (uint16_t)(1u << 0);
 static const uint16_t kTimeUncertainFlag = (uint16_t)(1u << 6);
 
 static const esp_sqlite3_migration_t kMigrations[] = {
@@ -36,7 +37,7 @@ static const esp_sqlite3_migration_t kMigrations[] = {
         "  value_type INTEGER NOT NULL,"
         "  kind INTEGER NOT NULL,"
         "  aggregation INTEGER NOT NULL,"
-        "  metadata_json TEXT"
+        "  metadata_json TEXT CHECK (metadata_json IS NULL OR json_valid(metadata_json))"
         ");"
         "CREATE TABLE numeric_observations ("
         "  id INTEGER PRIMARY KEY,"
@@ -45,9 +46,10 @@ static const esp_sqlite3_migration_t kMigrations[] = {
         "  monotonic_ms INTEGER NOT NULL,"
         "  boot_id INTEGER NOT NULL,"
         "  sequence INTEGER,"
-        "  value REAL NOT NULL,"
+        "  value REAL,"
         "  quality_flags INTEGER NOT NULL DEFAULT 0,"
-        "  CHECK (utc_ms IS NULL OR utc_ms >= 0)"
+        "  CHECK (utc_ms IS NULL OR utc_ms >= 0),"
+        "  CHECK (value IS NOT NULL OR (quality_flags & 1) != 0)"
         ");"
         "CREATE INDEX idx_numeric_utc "
         "  ON numeric_observations(series_id, utc_ms, id);"
@@ -76,9 +78,10 @@ static const esp_sqlite3_migration_t kMigrations[] = {
         "  monotonic_ms INTEGER NOT NULL,"
         "  boot_id INTEGER NOT NULL,"
         "  sequence INTEGER,"
-        "  value INTEGER NOT NULL,"
+        "  value INTEGER,"
         "  quality_flags INTEGER NOT NULL DEFAULT 0,"
-        "  extensions_json TEXT CHECK (extensions_json IS NULL OR json_valid(extensions_json))"
+        "  extensions_json TEXT CHECK (extensions_json IS NULL OR json_valid(extensions_json)),"
+        "  CHECK (value IS NOT NULL OR (quality_flags & 1) != 0)"
         ");"
         "CREATE UNIQUE INDEX uq_integer_sequence "
         "  ON integer_observations(series_id, boot_id, sequence) "
@@ -92,9 +95,10 @@ static const esp_sqlite3_migration_t kMigrations[] = {
         "  monotonic_ms INTEGER NOT NULL,"
         "  boot_id INTEGER NOT NULL,"
         "  sequence INTEGER,"
-        "  value INTEGER NOT NULL,"
+        "  value INTEGER,"
         "  quality_flags INTEGER NOT NULL DEFAULT 0,"
-        "  extensions_json TEXT CHECK (extensions_json IS NULL OR json_valid(extensions_json))"
+        "  extensions_json TEXT CHECK (extensions_json IS NULL OR json_valid(extensions_json)),"
+        "  CHECK (value IS NOT NULL OR (quality_flags & 1) != 0)"
         ");"
         "CREATE UNIQUE INDEX uq_state_sequence "
         "  ON state_transitions(series_id, boot_id, sequence) "
@@ -117,6 +121,9 @@ static const esp_sqlite3_migration_t kMigrations[] = {
         "  ON events(utc_ms, id);"
         "CREATE INDEX idx_events_boot "
         "  ON events(boot_id, monotonic_ms);"
+        "CREATE UNIQUE INDEX uq_event_sequence "
+        "  ON events(source_id, boot_id, sequence) "
+        "  WHERE sequence IS NOT NULL;"
         "CREATE TABLE clock_anchors ("
         "  id INTEGER PRIMARY KEY,"
         "  boot_id INTEGER NOT NULL REFERENCES boot_sessions(boot_id),"
@@ -445,12 +452,18 @@ static esp_err_t insert_boot_numeric_samples(esp_sqlite3_t *db,
         if (err == ESP_OK) err = esp_sqlite3_bind_int64(stmt, 3, (int64_t)boot_id);
         if (err == ESP_OK) err = esp_sqlite3_bind_int(stmt, 4, 0);
         if (err == ESP_OK) {
-            err = esp_sqlite3_bind_double(stmt, 5, 20.0 + (double)series_id * 0.25);
+            err = (series_id == 4)
+                ? esp_sqlite3_bind_null(stmt, 5)
+                : esp_sqlite3_bind_double(stmt, 5, 20.0 + (double)series_id * 0.25);
         }
-        if (err == ESP_OK) err = esp_sqlite3_bind_int(stmt, 6, kTimeUncertainFlag);
+        const uint16_t quality_flags = kTimeUncertainFlag |
+            ((series_id == 4) ? kInvalidValueFlag : 0);
+        if (err == ESP_OK) err = esp_sqlite3_bind_int(stmt, 6, quality_flags);
         if (err == ESP_OK) {
             err = esp_sqlite3_bind_text(
-                stmt, 7, "{\"sample\":\"boot-marker\",\"wall_clock\":false}");
+                stmt, 7, (series_id == 4)
+                    ? "{\"sample\":\"boot-marker\",\"wall_clock\":false,\"valid\":false}"
+                    : "{\"sample\":\"boot-marker\",\"wall_clock\":false,\"valid\":true}");
         }
         if (err == ESP_OK) err = step_done(db, stmt);
         if (err != ESP_OK) break;
@@ -620,12 +633,14 @@ static esp_err_t verify_current_boot(esp_sqlite3_t *db, uint32_t boot_id)
         " (SELECT COUNT(*) FROM integer_observations WHERE boot_id=?),"
         " (SELECT COUNT(*) FROM state_transitions WHERE boot_id=?),"
         " (SELECT COUNT(*) FROM events WHERE boot_id=?),"
-        " (SELECT COUNT(*) FROM numeric_observations WHERE boot_id=? AND utc_ms IS NOT NULL)";
+        " (SELECT COUNT(*) FROM numeric_observations WHERE boot_id=? AND utc_ms IS NOT NULL),"
+        " (SELECT COUNT(*) FROM numeric_observations "
+        "  WHERE boot_id=? AND value IS NULL AND (quality_flags & 1) != 0)";
 
     RETURN_IF_ERROR(esp_sqlite3_prepare(db, sql, &stmt));
 
     esp_err_t err = ESP_OK;
-    for (int i = 1; i <= 6 && err == ESP_OK; ++i) {
+    for (int i = 1; i <= 7 && err == ESP_OK; ++i) {
         err = esp_sqlite3_bind_int64(stmt, i, (int64_t)boot_id);
     }
     if (err != ESP_OK) return finish_statement(stmt, err);
@@ -639,6 +654,7 @@ static esp_err_t verify_current_boot(esp_sqlite3_t *db, uint32_t boot_id)
     const int64_t states = sqlite3_column_int64(stmt, 3);
     const int64_t events = sqlite3_column_int64(stmt, 4);
     const int64_t utc_rows = sqlite3_column_int64(stmt, 5);
+    const int64_t explicitly_invalid = sqlite3_column_int64(stmt, 6);
 
     err = finish_statement(stmt, ESP_OK);
     if (err != ESP_OK) return err;
@@ -646,11 +662,11 @@ static esp_err_t verify_current_boot(esp_sqlite3_t *db, uint32_t boot_id)
     ESP_LOGI(TAG, "current boot records: sessions=%" PRId64
                    " numeric=%" PRId64 " integer=%" PRId64
                    " states=%" PRId64 " events=%" PRId64
-                   " utc-backed=%" PRId64,
-             sessions, numeric, integer, states, events, utc_rows);
+                   " utc-backed=%" PRId64 " invalid-null-values=%" PRId64,
+             sessions, numeric, integer, states, events, utc_rows, explicitly_invalid);
 
     if (sessions != 1 || numeric != 4 || integer != 1 ||
-        states != 1 || events != 1 || utc_rows != 0) {
+        states != 1 || events != 1 || utc_rows != 0 || explicitly_invalid != 1) {
         ESP_LOGE(TAG, "current-boot record verification failed");
         return ESP_FAIL;
     }
