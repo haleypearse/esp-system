@@ -7,3 +7,6 @@ CONFIG_ESP_SQLITE3_SYNCHRONOUS_FULL=y
 
 # Keep the LittleFS/SQLite test focused on the persistent database path.
 CONFIG_ESP_SQLITE3_SELFTEST=n
+
+# The SQLite POSIX VFS uses ftruncate(); LittleFS registers it only with VFS directories enabled.
+CONFIG_VFS_SUPPORT_DIR=y
