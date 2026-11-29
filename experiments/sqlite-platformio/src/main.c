@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "esp_err.h"
+#include "esp_heap_caps.h"
 #include "esp_idf_version.h"
 #include "esp_littlefs.h"
 #include "esp_log.h"
@@ -290,6 +291,8 @@ static esp_err_t insert_seed_batch(esp_sqlite3_t *db)
     }
 
     const int64_t start_us = esp_timer_get_time();
+    uint32_t inserted_rows = 0;
+    uint32_t already_present_rows = 0;
     for (int series_id = 1; series_id <= 4; ++series_id) {
         for (int i = 0; i < 256; ++i) {
             err = bind_sample(
@@ -306,6 +309,11 @@ static esp_err_t insert_seed_batch(esp_sqlite3_t *db)
 
             err = step_done(db, stmt);
             if (err != ESP_OK) goto finalize_rollback;
+            if (sqlite3_changes(esp_sqlite3_handle(db)) == 1) {
+                ++inserted_rows;
+            } else {
+                ++already_present_rows;
+            }
 
             err = esp_sqlite3_reset(stmt);
             if (err != ESP_OK) goto finalize_rollback;
@@ -321,6 +329,11 @@ static esp_err_t insert_seed_batch(esp_sqlite3_t *db)
     if (err != ESP_OK) goto finalize_rollback;
     err = step_done(db, stmt);
     if (err != ESP_OK) goto finalize_rollback;
+    if (sqlite3_changes(esp_sqlite3_handle(db)) == 1) {
+        ++inserted_rows;
+    } else {
+        ++already_present_rows;
+    }
 
     err = finish_statement(stmt, ESP_OK);
     stmt = NULL;
@@ -333,7 +346,9 @@ static esp_err_t insert_seed_batch(esp_sqlite3_t *db)
         return err;
     }
 
-    ESP_LOGI(TAG, "seed fixture checked in %" PRId64 " ms (idempotent; no rows deleted)",
+    ESP_LOGI(TAG, "seed fixture: inserted=%" PRIu32 " already_present=%" PRIu32
+                   " elapsed=%" PRId64 " ms (idempotent; no rows deleted)",
+             inserted_rows, already_present_rows,
              (esp_timer_get_time() - start_us) / 1000);
     return ESP_OK;
 
@@ -721,6 +736,37 @@ static esp_err_t inspect_storage(esp_sqlite3_t *db)
     ESP_LOGI(TAG,
              "database=%" PRId64 " bytes; LittleFS=%u/%u bytes used",
              database_bytes, (unsigned)used_bytes, (unsigned)total_bytes);
+
+    int64_t synchronous = -1;
+    int64_t page_size = -1;
+    char journal_mode[16] = {0};
+    RETURN_IF_ERROR(esp_sqlite3_query_int64(db, "PRAGMA synchronous", &synchronous));
+    RETURN_IF_ERROR(esp_sqlite3_query_int64(db, "PRAGMA page_size", &page_size));
+    RETURN_IF_ERROR(esp_sqlite3_query_text(
+        db, "PRAGMA journal_mode", journal_mode, sizeof(journal_mode)));
+
+    ESP_LOGI(TAG, "SQLite pragmas: journal_mode=%s synchronous=%" PRId64
+                   " page_size=%" PRId64,
+             journal_mode, synchronous, page_size);
+    if (strcmp(journal_mode, "delete") != 0 || synchronous != 2 || page_size != 4096) {
+        ESP_LOGE(TAG, "requested SQLite durability/storage pragmas were not applied");
+        return ESP_FAIL;
+    }
+
+    esp_sqlite3_mem_stats_t memory = {0};
+    RETURN_IF_ERROR(esp_sqlite3_get_mem_stats(&memory));
+    ESP_LOGI(TAG,
+             "SQLite memory: used=%" PRId64 " highwater=%" PRId64
+             " pagecache_slots=%" PRId64 " pagecache_highwater=%" PRId64
+             " pagecache_overflow=%" PRId64 " malloc_count=%" PRId64,
+             memory.memory_used, memory.memory_highwater,
+             memory.pagecache_used, memory.pagecache_highwater,
+             memory.pagecache_overflow, memory.malloc_count);
+    ESP_LOGI(TAG,
+             "heap: free=%u minimum_free=%u internal_free=%u",
+             (unsigned)esp_get_free_heap_size(),
+             (unsigned)esp_get_minimum_free_heap_size(),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
 
     static const char *explain_sql =
         "EXPLAIN QUERY PLAN "
