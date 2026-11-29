@@ -181,7 +181,7 @@ bool parseUnsignedArg(const String& text, uint64_t& value)
     if (text.isEmpty() || text[0] == '-') return false;
     char* end = nullptr;
     const unsigned long long parsed = strtoull(text.c_str(), &end, 10);
-    if (end == text.c_str() || !end || *end != '\\0') return false;
+    if (end == text.c_str() || !end || *end != 0) return false;
     value = static_cast<uint64_t>(parsed);
     return true;
 }
@@ -202,6 +202,7 @@ bool parseSampleQuery(WebServer& server,
 
     if (server.hasArg("limit")) {
         if (!parseUnsignedArg(server.arg("limit"), parsed) ||
+            (!exportAll && parsed == 0) ||
             parsed > (exportAll ? UINT16_MAX : 500)) {
             error = exportAll ? "limit must be 0 or a positive 16-bit value"
                               : "limit must be between 1 and 500";
@@ -298,7 +299,7 @@ bool appendSampleCsv(void* opaque, const Telemetry::StoredSample& sample)
     context.buffer += String(sample.qualityFlags);
     context.buffer += ',';
     if (sample.hasSequence) appendUnsigned(context.buffer, sample.sequence);
-    context.buffer += '\\n';
+    context.buffer += static_cast<char>(10);
 
     if (context.buffer.length() >= 900) {
         context.server.sendContent(context.buffer);
@@ -600,7 +601,7 @@ void SystemWeb::handleTelemetryCsv()
     if (result != Telemetry::StoreResult::Ok) {
         String comment = "# export ended with store_result=";
         comment += storeResultName(result);
-        comment += '\\n';
+        comment += static_cast<char>(10);
         _server->sendContent(comment);
     }
     _server->sendContent("");

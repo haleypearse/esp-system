@@ -106,6 +106,12 @@ body.compact h1,body.compact #summary{display:none}
     return String(value) + (descriptor && descriptor.unit ? ' ' + descriptor.unit : '');
   }
 
+  function chartValue(row) {
+    if (typeof row.value === 'boolean') return row.value ? 1 : 0;
+    if (typeof row.value === 'number' && Number.isFinite(row.value)) return row.value;
+    return null;
+  }
+
   function drawChart(rows) {
     const canvas = el('chart');
     const rect = canvas.getBoundingClientRect();
@@ -118,12 +124,11 @@ body.compact h1,body.compact #summary{display:none}
     ctx.scale(ratio, ratio);
     ctx.clearRect(0, 0, width, height);
 
-    const valid = rows.filter(r => typeof r.value === 'number' && Number.isFinite(r.value));
-    if (!valid.length) {
-      ctx.fillText('No valid numeric observations in this page', 18, 28);
+    const values = rows.map(chartValue).filter(v => v !== null);
+    if (!values.length) {
+      ctx.fillText('No valid numeric or Boolean observations in this page', 18, 28);
       return;
     }
-    const values = valid.map(r => Number(r.value));
     let min = Math.min(...values), max = Math.max(...values);
     if (min === max) { min -= 1; max += 1; }
     const left = 62, right = width - 14, top = 14, bottom = height - 28;
@@ -144,12 +149,13 @@ body.compact h1,body.compact #summary{display:none}
     ctx.beginPath();
     let started = false;
     rows.forEach((row, index) => {
-      if (typeof row.value !== 'number' || !Number.isFinite(row.value)) {
+      const value = chartValue(row);
+      if (value === null) {
         started = false;
         return;
       }
       const px = left + (rows.length <= 1 ? 0 : index * (right-left) / (rows.length-1));
-      const py = y(Number(row.value));
+      const py = y(value);
       if (!started) { ctx.moveTo(px,py); started = true; }
       else ctx.lineTo(px,py);
     });
@@ -197,6 +203,9 @@ body.compact h1,body.compact #summary{display:none}
       const response = await fetch('/api/telemetry/samples?' + query.toString(), {cache:'no-store'});
       const data = await response.json();
       if (!response.ok) throw new Error(data.message || ('HTTP ' + response.status));
+      if (data.store_result && data.store_result !== 'ok') {
+        throw new Error('Storage query returned ' + data.store_result);
+      }
       currentPage = Array.isArray(data.samples) ? data.samples : [];
       oldestId = data.oldest_id || null;
       const descriptor = descriptors.find(d => String(d.id) === String(seriesId));
