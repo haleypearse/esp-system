@@ -20,13 +20,19 @@ jobs:
           python-version: "3.12"
       - name: Validate SQLite schema and observation semantics on host
         run: python experiments/sqlite-platformio/tools/test_schema.py
-      - name: Compile SQLite schema test script
-        run: python -m py_compile experiments/sqlite-platformio/tools/test_schema.py
+      - name: Compile SQLite schema and flash-size test scripts
+        run: python -m py_compile experiments/sqlite-platformio/tools/test_schema.py experiments/sqlite-platformio/tools/check_flash_size.py
       - name: Install PlatformIO
         run: python -m pip install platformio
       - name: Build 8 MiB classic ESP32 environment
         run: pio run -d experiments/sqlite-platformio -e esp32_sqlite_8mb
+      - name: Verify classic ESP32 image flash-size configuration
+        run: python experiments/sqlite-platformio/tools/check_flash_size.py experiments/sqlite-platformio/sdkconfig.esp32_sqlite_8mb 8
       - name: Build 8 MiB ESP32-C3 environment
         run: pio run -d experiments/sqlite-platformio -e esp32c3_sqlite_8mb
+      - name: Verify 8 MiB ESP32-C3 image flash-size configuration
+        run: python experiments/sqlite-platformio/tools/check_flash_size.py experiments/sqlite-platformio/sdkconfig.esp32c3_sqlite_8mb 8
       - name: Build 4 MiB ESP32-C3 laboratory environment
         run: pio run -d experiments/sqlite-platformio -e esp32c3_sqlite_4mb
+      - name: Verify 4 MiB ESP32-C3 image flash-size configuration
+        run: python experiments/sqlite-platformio/tools/check_flash_size.py experiments/sqlite-platformio/sdkconfig.esp32c3_sqlite_4mb 4
