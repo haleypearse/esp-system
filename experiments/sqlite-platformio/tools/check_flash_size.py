@@ -23,13 +23,22 @@ def main() -> None:
         if line.startswith("CONFIG_ESPTOOLPY_FLASHSIZE_") and line.endswith("=y")
     ]
     expected = f"{args.expected_mb}MB"
+    if "CONFIG_VFS_SUPPORT_DIR=y" not in text.splitlines():
+        parser.error(
+            f"{args.sdkconfig}: CONFIG_VFS_SUPPORT_DIR=y is required; "
+            "SQLite's LittleFS VFS relies on POSIX ftruncate"
+        )
+
     if enabled != [expected]:
         parser.error(
             f"{args.sdkconfig}: expected only CONFIG_ESPTOOLPY_FLASHSIZE_{expected}=y, "
             f"found {enabled or 'no enabled flash-size choice'}"
         )
 
-    print(f"OK: {args.sdkconfig} selects {expected} for the ESP image header")
+    print(
+        f"OK: {args.sdkconfig} selects {expected} for the ESP image header "
+        "and enables VFS directory/ftruncate support"
+    )
 
 
 if __name__ == "__main__":
