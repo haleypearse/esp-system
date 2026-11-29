@@ -84,7 +84,8 @@ body.compact h1,body.compact #summary{display:none}
       const date = new Date(Number(row.utc_ms));
       return Number.isNaN(date.getTime()) ? String(row.utc_ms) : date.toISOString();
     }
-    return 'boot ' + row.boot_id + ' / ' + row.monotonic_ms + ' ms';
+    if (Number(row.boot_id)) return 'boot ' + row.boot_id + ' / ' + row.monotonic_ms + ' ms';
+    return 'time unavailable';
   }
 
   function qualityText(flags) {
