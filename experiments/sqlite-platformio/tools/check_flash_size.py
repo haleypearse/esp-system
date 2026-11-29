@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import re
 from pathlib import Path
 
 
@@ -18,11 +17,11 @@ def main() -> None:
         parser.error(f"generated sdkconfig not found: {args.sdkconfig}")
 
     text = args.sdkconfig.read_text(encoding="utf-8")
-    enabled = re.findall(
-        r"^CONFIG_ESPTOOLPY_FLASHSIZE_(\\d+)MB=y$",
-        text,
-        flags=re.MULTILINE,
-    )
+    enabled = [
+        line[len("CONFIG_ESPTOOLPY_FLASHSIZE_"):-2]
+        for line in text.splitlines()
+        if line.startswith("CONFIG_ESPTOOLPY_FLASHSIZE_") and line.endswith("=y")
+    ]
     expected = f"{args.expected_mb}MB"
     if enabled != [str(args.expected_mb)]:
         parser.error(
