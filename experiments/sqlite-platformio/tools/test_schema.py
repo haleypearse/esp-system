@@ -172,10 +172,17 @@ def main() -> None:
     db.executemany(
         "INSERT INTO numeric_observations "
         "(series_id,utc_ms,monotonic_ms,boot_id,sequence,value,quality_flags,extensions_json) "
-        "VALUES(?,NULL,?,?,0,?,64,?)",
+        "VALUES(?,NULL,?,?,0,?,?,?)",
         [
-            (series_id, mono, current_boot, 20.0 + series_id * 0.25,
-             '{"sample":"boot-marker"}')
+            (
+                series_id,
+                mono,
+                current_boot,
+                None if series_id == 4 else 20.0 + series_id * 0.25,
+                64 | (1 if series_id == 4 else 0),
+                '{"sample":"boot-marker","valid":false}'
+                if series_id == 4 else '{"sample":"boot-marker","valid":true}',
+            )
             for series_id in range(1, 5)
         ],
     )
@@ -206,6 +213,48 @@ def main() -> None:
         db.execute("SELECT COUNT(*) FROM events WHERE boot_id=?", (current_boot,)).fetchone()[0],
     )
     require(counts == (1, 4, 1, 1, 1), f"Unexpected typed boot records: {counts}")
+
+    invalid_values = db.execute(
+        "SELECT COUNT(*) FROM numeric_observations "
+        "WHERE boot_id=? AND value IS NULL AND (quality_flags & 1) != 0",
+        (current_boot,),
+    ).fetchone()[0]
+    require(invalid_values == 1, "Expected one NULL numeric value marked Invalid")
+
+    # A NULL numeric value without the Invalid quality bit must be rejected.
+    try:
+        db.execute(
+            "INSERT INTO numeric_observations "
+            "(series_id,utc_ms,monotonic_ms,boot_id,sequence,value,quality_flags) "
+            "VALUES(1,NULL,?,?,99,NULL,64)",
+            (mono, current_boot),
+        )
+        raise AssertionError("NULL numeric value without Invalid quality was accepted")
+    except sqlite3.IntegrityError:
+        pass
+
+    # Series descriptor metadata must also remain valid JSON.
+    try:
+        db.execute(
+            "INSERT INTO series "
+            "(id,key,name,unit,value_type,kind,aggregation,metadata_json) "
+            "VALUES(7,'probe.bad.metadata','Bad metadata','-',0,0,0,'not-json')"
+        )
+        raise AssertionError("Invalid series metadata JSON was accepted")
+    except sqlite3.IntegrityError:
+        pass
+
+    # Event source sequence numbers are unique within a boot.
+    try:
+        db.execute(
+            "INSERT INTO events "
+            "(event_id,code,severity,utc_ms,monotonic_ms,boot_id,source_id,sequence,payload_json) "
+            "VALUES(1,101,1,NULL,?,?,1,0,'{}')",
+            (mono, current_boot),
+        )
+        raise AssertionError("Duplicate event source sequence was accepted")
+    except sqlite3.IntegrityError:
+        pass
 
     # UTC may be absent; when present, a clock anchor maps it to monotonic time.
     db.execute(
