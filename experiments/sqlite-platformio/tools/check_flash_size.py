@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+"""Fail when the generated ESP-IDF image header flash-size choice is wrong."""
+
+from __future__ import annotations
+
+import argparse
+import re
+from pathlib import Path
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("sdkconfig", type=Path)
+    parser.add_argument("expected_mb", type=int, choices=(4, 8))
+    args = parser.parse_args()
+
+    if not args.sdkconfig.is_file():
+        parser.error(f"generated sdkconfig not found: {args.sdkconfig}")
+
+    text = args.sdkconfig.read_text(encoding="utf-8")
+    enabled = re.findall(
+        r"^CONFIG_ESPTOOLPY_FLASHSIZE_(\\d+)MB=y$",
+        text,
+        flags=re.MULTILINE,
+    )
+    expected = f"{args.expected_mb}MB"
+    if enabled != [str(args.expected_mb)]:
+        parser.error(
+            f"{args.sdkconfig}: expected only CONFIG_ESPTOOLPY_FLASHSIZE_{expected}=y, "
+            f"found {enabled or 'no enabled flash-size choice'}"
+        )
+
+    print(f"OK: {args.sdkconfig} selects {expected} for the ESP image header")
+
+
+if __name__ == "__main__":
+    main()
