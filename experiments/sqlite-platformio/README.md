@@ -42,7 +42,13 @@ The PlatformIO environments also layer in target-specific ESP-IDF defaults:
 `CONFIG_ESPTOOLPY_FLASHSIZE_4MB` for the 4 MiB C3 environment. This is distinct
 from selecting a partition CSV or setting the PlatformIO upload flash size:
 the ESP-IDF image header must agree with the actual device flash. CI checks the
-generated per-environment sdkconfig so a mismatch cannot silently pass. Changing an
+generated per-environment sdkconfig so a mismatch cannot silently pass.
+
+The shared sdkconfig defaults explicitly enable `CONFIG_VFS_SUPPORT_DIR`.
+The LittleFS component exposes its POSIX `ftruncate()` adapter only when this
+option is enabled; SQLite's VFS uses `ftruncate()` for database and journal
+file truncation. The same CI check verifies this option so the filesystem
+adapter cannot accidentally be built without that operation. Changing an
 installed partition table requires a wired/full-flash migration and a recovery
 path; an ordinary app OTA does not change it.
 
