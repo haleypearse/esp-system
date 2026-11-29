@@ -35,7 +35,14 @@ physical flash size before selecting an environment.
 
 The 8 MB partition layout deliberately allocates 2.5 MB to each OTA app slot,
 about 2.875 MB to LittleFS, and 64 KB to core dumps. It is a candidate profile,
-not yet a replacement for any installed device partition table. Changing an
+not yet a replacement for any installed device partition table.
+
+The PlatformIO environments also layer in target-specific ESP-IDF defaults:
+`CONFIG_ESPTOOLPY_FLASHSIZE_8MB` for both 8 MiB environments and
+`CONFIG_ESPTOOLPY_FLASHSIZE_4MB` for the 4 MiB C3 environment. This is distinct
+from selecting a partition CSV or setting the PlatformIO upload flash size:
+the ESP-IDF image header must agree with the actual device flash. CI checks the
+generated per-environment sdkconfig so a mismatch cannot silently pass. Changing an
 installed partition table requires a wired/full-flash migration and a recovery
 path; an ordinary app OTA does not change it.
 
