@@ -1,4 +1,5 @@
 #include "SystemWeb.h"
+#include "../telemetry/SqliteStore.h"
 #include "../ota/OtaManager.h"
 #include "../connectivity/WifiService.h"
 #include "../telemetry/TelemetryStore.h"
@@ -403,6 +404,9 @@ void SystemWeb::setupRoutes()
     _server->on("/update", HTTP_GET, [this]() { handleUpdatePage(); });
     _server->on("/telemetry", HTTP_GET, [this]() { handleTelemetryPage(); });
     _server->on("/api/system", HTTP_GET, [this]() { handleStatus(); });
+#ifdef ESP_SYSTEM_SQLITE
+    _server->on("/api/telemetry/sql", HTTP_POST, [this]() { handleTelemetrySql(); });
+#endif
     _server->on("/api/telemetry/series", HTTP_GET, [this]() { handleTelemetrySeries(); });
     _server->on("/api/telemetry/samples", HTTP_GET, [this]() { handleTelemetrySamples(); });
     _server->on("/api/telemetry/export.csv", HTTP_GET, [this]() { handleTelemetryCsv(); });
@@ -503,6 +507,15 @@ void SystemWeb::handleTelemetrySeries()
     }
 
     const Telemetry::StorageStats stats = _telemetryStore->stats();
+#ifdef ESP_SYSTEM_SQLITE
+    if (_sqlite && _telemetryStore == _sqlite) {
+        body += "],\"sql_reports\":[";
+        for (size_t i = 0; i < 3; ++i) {
+            if (i) body += ',';
+            appendJsonString(body, Telemetry::SqliteStore::reports[i]);
+        }
+    }
+#endif
     body += "],\"storage\":{";
     body += "\"ready\":";
     body += stats.ready ? "true" : "false";
@@ -592,6 +605,36 @@ void SystemWeb::handleTelemetrySamples()
     _server->sendContent(ending);
     _server->sendContent("");
 }
+
+#ifdef ESP_SYSTEM_SQLITE
+void SystemWeb::handleTelemetrySql() {
+    if (!originAllowed() || !authenticateUpdate()) return;
+    if (!_sqlite || _sqlite != _telemetryStore || !_sqlite->ready()) {
+        _server->send(503, "application/json", "{\"message\":\"SQLite unavailable\"}");
+        return;
+    }
+    JsonDocument doc;
+    JsonArray rows = doc["rows"].to<JsonArray>();
+    auto append = [](void* ctx, int n, const char* const* names, const char* const* values) {
+        JsonObject row = static_cast<JsonArray*>(ctx)->add<JsonObject>();
+        for (int i = 0; i < n; ++i) {
+            // SQLite owns its column buffers only until the next step.
+            if (values[i]) row[String(names[i])] = String(values[i]);
+            else row[String(names[i])] = nullptr;
+        }
+        return true;
+    };
+    const auto result = _sqlite->report(_server->arg("sql").c_str(), append, &rows);
+    if (result != Telemetry::StoreResult::Ok || doc.overflowed()) {
+        _server->send(result == Telemetry::StoreResult::InvalidQuery ? 400 : 503,
+                      "application/json", "{\"message\":\"SQL report unavailable or unsupported\"}");
+        return;
+    }
+    String body;
+    serializeJson(doc, body);
+    _server->send(200, "application/json", body);
+}
+#endif
 
 void SystemWeb::handleTelemetryCsv()
 {

@@ -1,0 +1,40 @@
+#pragma once
+
+#ifdef ESP_SYSTEM_SQLITE
+#include "TelemetryStore.h"
+#include <cstddef>
+
+struct sqlite3;
+
+namespace EspSystem { namespace Telemetry {
+
+// Single-owner store. The firmware loop serializes writes, reads and filesystem maintenance.
+class SqliteStore final : public Store {
+public:
+    SqliteStore() = default;
+    SqliteStore(const SqliteStore&) = delete;
+    SqliteStore& operator=(const SqliteStore&) = delete;
+    ~SqliteStore();
+    bool open(const char* path);
+    void close();
+    bool ready() const { return db_ != nullptr; }
+    bool registerSeries(const SeriesDescriptor* series, size_t count);
+    bool append(const Timestamp& at, const StoredSample* samples, size_t count);
+    StoreResult visitSeries(SeriesVisitor visitor, void* context) const override;
+    StoreResult visitSamples(const SampleQuery&, SampleVisitor, void*) const override;
+    // Only these bounded statements can be executed through the management UI.
+    static const char* const reports[3];
+    using ReportVisitor = bool (*)(void*, int, const char* const*, const char* const*);
+    StoreResult report(const char* sql, ReportVisitor visitor, void* context) const;
+    StorageStats stats() const override;
+    StoreDiagnostics diagnostics() const override { return diagnostics_; }
+    const char* lastError() const { return diagnostics_.lastMessage; }
+
+private:
+    bool error(const char* operation) const;
+    sqlite3* db_ = nullptr;
+    mutable StoreDiagnostics diagnostics_{};
+};
+
+} }
+#endif

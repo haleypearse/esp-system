@@ -35,3 +35,11 @@ larger host; it is not a drop-in replacement for the standard 4 MiB layout.
 Changing from the standard table requires a one-time USB/serial partition-table flash and
 reinitializing the filesystem. Back up files first. An application OTA does not update the
 partition table. Never select this profile on hardware with less than 4 MiB flash.
+
+Build the SQLite profile in this template directory with `pio run -e esp32dev-sqlite`.
+Its library dependency points to the enclosing ESP System checkout. When copying
+the template, point that dependency at the matching checkout or a release that
+contains the SQLite recorder. Use a separate `PLATFORMIO_PACKAGES_DIR` for this hybrid
+toolchain if Core 2 is also installed. A mounted LittleFS partition labelled
+`filesystem` supplies the local buffer. With management credentials configured,
+open `/telemetry` on the management port to see free heap and Wi-Fi RSSI.

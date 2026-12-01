@@ -6,6 +6,7 @@
 #include "ota/OtaManager.h"
 #include "ota/HttpUpdateSource.h"
 #include "web/SystemWeb.h"
+#include "telemetry/SqliteStore.h"
 
 namespace EspSystem {
 
@@ -42,6 +43,11 @@ struct SystemConfig {
     // Separate HTTP port for management (default 8080; 0 is invalid).
     uint16_t managementPort = 8080;
     uint32_t rollbackConfirmationDelayMs = 10000;
+#ifdef ESP_SYSTEM_SQLITE
+    bool enableSqliteTelemetry = true;
+    const Telemetry::SeriesDescriptor* telemetrySeries = nullptr; // static lifetime
+    size_t telemetrySeriesCount = 0;
+#endif
 };
 
 class System {
@@ -67,8 +73,16 @@ public:
     // The store must outlive System. Authentication is enabled by default.
     void setTelemetryStore(Telemetry::Store* store,
                            bool requireAuthentication = true) {
+#ifdef ESP_SYSTEM_SQLITE
+        _customTelemetry = store != &_sqlite;
+        if (_customTelemetry) _sqlite.close();
+#endif
         _web.setTelemetryStore(store, requireAuthentication);
     }
+#ifdef ESP_SYSTEM_SQLITE
+    Telemetry::SqliteStore& telemetry() { return _sqlite; }
+    Telemetry::Timestamp telemetryTimestamp() const;
+#endif
     const FirmwareInfo& firmware() const { return _config.firmware; }
 
     void setHealthCheck(OtaManager::HealthCheck fn) { _ota.setHealthCheck(std::move(fn)); }
@@ -81,6 +95,15 @@ private:
     OtaManager _ota;
     HttpUpdateSource _httpSource;
     SystemWeb _web;
+#ifdef ESP_SYSTEM_SQLITE
+    bool _customTelemetry = false;
+    void serviceTelemetry();
+    Telemetry::SqliteStore _sqlite;
+    uint32_t _bootId = 0;
+    uint32_t _nextTelemetryAttempt = 0;
+    uint32_t _lastHealthSample = 0;
+    bool _sampledHealth = false;
+#endif
     bool _started = false;
     bool _remoteSourceConfigured = false;
     bool _remoteCheckPending = false;
