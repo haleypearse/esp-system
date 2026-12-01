@@ -22,3 +22,24 @@ The default `partitions/ota_4mb.csv` matches the standard bootstrap table and re
 flash core dumps. For a board with 8 MiB flash, switch both `board_build.partitions` and the selected
 installed table to `partitions/ota_8mb.csv`. Changing an installed table is not possible through an
 ordinary application OTA; flash the table over serial and retain a recovery path.
+
+
+### Optional 4 MiB telemetry-buffer layout
+
+The template also includes `partitions/ota_4mb_sqlite.csv`, an alternative dual-OTA layout
+with 1.6875 MiB per application slot and 512 KiB LittleFS. Select it explicitly in
+`platformio.ini` only after checking that the complete firmware fits both OTA slots with
+margin. This profile is intended for a bounded local telemetry buffer and regular export to a
+larger host; it is not a drop-in replacement for the standard 4 MiB layout.
+
+Changing from the standard table requires a one-time USB/serial partition-table flash and
+reinitializing the filesystem. Back up files first. An application OTA does not update the
+partition table. Never select this profile on hardware with less than 4 MiB flash.
+
+Build the SQLite profile in this template directory with `pio run -e esp32dev-sqlite`.
+Its library dependency points to the enclosing ESP System checkout. When copying
+the template, point that dependency at the matching checkout or a release that
+contains the SQLite recorder. Use a separate `PLATFORMIO_PACKAGES_DIR` for this hybrid
+toolchain if Core 2 is also installed. A mounted LittleFS partition labelled
+`filesystem` supplies the local buffer. With management credentials configured,
+open `/telemetry` on the management port to see free heap and Wi-Fi RSSI.

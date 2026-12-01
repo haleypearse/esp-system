@@ -88,13 +88,52 @@ the frame; the containing application does not need a duplicate telemetry API or
 implementation. The application can still provide its own controls and layout around
 the frame.
 
-This is the viewer and backend contract, not a claim that every project already has a
-persistent store. The SQLite PlatformIO experiment under
-`experiments/sqlite-platformio/` is still an isolated native ESP-IDF probe. It has not
-yet been adapted to the current Arduino-ESP32 2.x application build, so Cold Storage
-will show the viewer's explicit "no storage provider" message until an actual backend
-is registered. Event browsing, server-side aggregation and app-defined dashboard
-presets remain later extensions.
+### SQLite recording
+
+The Arduino/IDF hybrid build can enable the recorder with the global build flag
+`-DESP_SYSTEM_SQLITE`, the `chunlinboss/esp_sqlite3` 0.3.3 and
+`joltwallet/littlefs` 1.23.3 IDF components, and a LittleFS partition labelled
+`filesystem`. The cold storage SQLite profiles provide a working configuration.
+With these present, `System::begin` and `System::loop` record free heap and Wi-Fi
+RSSI at startup and every five minutes. Disconnected RSSI is NULL. Boot ID and
+64-bit monotonic time accompany each snapshot, with UTC added when available.
+Set `config.enableSqliteTelemetry = false` to opt out. A custom store supplied
+before startup takes precedence.
+
+Applications may register additional series before startup and append up to 32
+typed observations per transaction from the application loop. IDs 65000 and
+65001 belong to the system. Give each series a stable ID, key, unit and type.
+
+```cpp
+using namespace EspSystem::Telemetry;
+static const SeriesDescriptor channels[] = {
+    {1, "room.temperature", "Room temperature", "degC", ValueType::Float64}
+};
+// Before espSystem.begin(config)
+config.telemetrySeries = channels;
+config.telemetrySeriesCount = 1;
+
+// At the application's sampling interval
+StoredSample reading;
+reading.seriesId = 1;
+reading.floatingValue = temperatureC;
+reading.hasValue = sensorValid;
+if (!espSystem.telemetry().append(espSystem.telemetryTimestamp(), &reading, 1))
+    Serial.println(espSystem.telemetry().lastError());
+```
+
+The viewer pages through indexed SQL queries. Its **SQL reports** control
+submits a selected read-only statement to `POST /api/telemetry/sql` using the
+form field `sql`. The accepted statements are advertised by the series endpoint.
+They show the latest 20 observations, up to 32 series, and the highest record ID
+pruned. The endpoint requires management credentials. Values are strings or NULL
+in these reports so 64-bit integers survive browser JSON parsing.
+
+The recorder opens `/littlefs/telemetry.db` without formatting. Schema version 1
+uses 4 KiB pages, a 64-page maximum, and FULL synchronous rollback journaling.
+Above 2,048 samples it removes the oldest 128 and advances the pruning cursor in
+the same transaction. Record IDs survive pruning and reboot. Physical journal
+headroom and power-loss behavior still require verification on the target.
 
 ## Temporary Wi-Fi radio suspension
 
@@ -256,6 +295,15 @@ coredump    0.0625 MiB
 The 8 MiB layout preserves the same 64 KiB coredump partition and allocates more space to the
 application slots and filesystem. CI checks both root layouts and the copies included in the
 standalone application template, and rejects tables without coredump storage.
+
+An optional `ota_4mb_sqlite.csv` profile is also provided for constrained local telemetry
+buffers. It keeps dual-slot OTA but reduces each application slot to 1.6875 MiB and expands
+LittleFS to 512 KiB. This is an alternative profile, not the default: use it only after verifying
+that the complete application image fits in **both** OTA slots with margin. A 256 KiB SQLite
+database target is a design ceiling, not a guarantee of 256 KiB usable capacity; journal,
+metadata, filesystem overhead and free-space reserve must be measured on the actual workload.
+The existing `ota_4mb.csv` remains unchanged for applications that need the larger 1.875 MiB
+slots or do not need the larger filesystem.
 
 A partition CSV is used when flashing/building a partition table; an ordinary application `.bin`
 OTA does not write a new table. If a table needs to change on an already provisioned board, schedule

@@ -9,7 +9,7 @@ namespace EspSystem {
 
 class OtaManager;
 class WifiService;
-namespace Telemetry { class Store; }
+namespace Telemetry { class Store; class SqliteStore; }
 
 class SystemWeb {
 public:
@@ -28,6 +28,9 @@ public:
     void setTelemetryStore(Telemetry::Store* store,
                            bool requireAuthentication = true);
 
+#ifdef ESP_SYSTEM_SQLITE
+    void setSqliteStore(Telemetry::SqliteStore* store) { _sqlite = store; }
+#endif
     bool enabled() const { return _enabled; }
     uint16_t port() const { return _port; }
 
@@ -53,6 +56,10 @@ private:
     OtaManager& _ota;
     WifiService& _wifi;
     Telemetry::Store* _telemetryStore = nullptr;
+#ifdef ESP_SYSTEM_SQLITE
+    Telemetry::SqliteStore* _sqlite = nullptr;
+    void handleTelemetrySql();
+#endif
     bool _telemetryRequireAuthentication = true;
     FirmwareInfo _firmware;
     String _hostname;

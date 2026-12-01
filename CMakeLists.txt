@@ -17,3 +17,14 @@ target_compile_options(telemetry_native_tests PRIVATE -Wall -Wextra -Wpedantic)
 
 enable_testing()
 add_test(NAME telemetry_native_tests COMMAND telemetry_native_tests)
+
+find_package(SQLite3 REQUIRED)
+add_executable(sqlite_store_tests
+    tests/native/test_sqlite.cpp
+    src/telemetry/SqliteStore.cpp
+)
+target_include_directories(sqlite_store_tests PRIVATE src)
+target_compile_definitions(sqlite_store_tests PRIVATE ESP_SYSTEM_SQLITE)
+target_compile_options(sqlite_store_tests PRIVATE -Wall -Wextra -Wpedantic -UNDEBUG)
+target_link_libraries(sqlite_store_tests PRIVATE SQLite::SQLite3)
+add_test(NAME sqlite_store_tests COMMAND sqlite_store_tests)

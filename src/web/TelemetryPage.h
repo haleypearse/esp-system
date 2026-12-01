@@ -70,6 +70,12 @@ body.compact h1,body.compact #summary,body.compact #diagnostics{display:none}
   <div id="diagnostic-status">Diagnostics will appear after the first query.</div>
   <div id="diagnostic-metrics" class="muted"></div>
 </section>
+<details id="sql-panel" hidden>
+  <summary>SQL reports</summary>
+  <label>Read-only query<select id="sql"></select></label>
+  <button id="run-sql" type="button">Run query</button>
+  <pre id="sql-result" style="overflow:auto" aria-live="polite"></pre>
+</details>
 <div id="chart-wrap"><canvas id="chart" aria-label="Selected telemetry series chart"></canvas></div>
 <div id="message" role="status"></div>
 <table>
@@ -260,6 +266,8 @@ body.compact h1,body.compact #summary,body.compact #diagnostics{display:none}
     const response = await fetch('/api/telemetry/series', {cache:'no-store'});
     const data = await response.json();
     if (!response.ok) throw new Error(data.message || ('HTTP ' + response.status));
+    for (const sql of data.sql_reports || []) el('sql').add(new Option(sql,sql));
+    el('sql-panel').hidden = !el('sql').length;
     descriptors = data.series || [];
     const select = el('series');
     select.replaceChildren();
@@ -281,6 +289,14 @@ body.compact h1,body.compact #summary,body.compact #diagnostics{display:none}
     await loadSamples(null);
   }
 
+  el('run-sql').addEventListener('click', async () => {
+    try {
+      const response = await fetch('/api/telemetry/sql', {method:'POST',body:new URLSearchParams({sql:el('sql').value})});
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      const data = await response.json();
+      el('sql-result').textContent = JSON.stringify(data.rows,null,2);
+    } catch (error) { el('sql-result').textContent = error.message; }
+  });
   el('refresh').addEventListener('click', () => loadSamples(null));
   el('newest').addEventListener('click', () => loadSamples(null));
   el('older').addEventListener('click', () => { if (oldestId) loadSamples(oldestId); });

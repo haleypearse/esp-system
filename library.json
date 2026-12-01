@@ -19,6 +19,7 @@
   "headers": [
     "System.h",
     "telemetry/TelemetryStore.h",
+    "telemetry/SqliteStore.h",
     "telemetry/TelemetryTypes.h",
     "telemetry/NumericAggregate.h"
   ],
