@@ -1,0 +1,12 @@
+# Keep the initial experiment small and deterministic.
+CONFIG_ESP_SQLITE3_PROFILE_MINIMAL=y
+CONFIG_ESP_SQLITE3_PAGE_SIZE=4096
+CONFIG_ESP_SQLITE3_CACHE_KIB=8
+CONFIG_ESP_SQLITE3_TEMP_STORE_MEMORY=y
+CONFIG_ESP_SQLITE3_SYNCHRONOUS_FULL=y
+
+# Keep the LittleFS/SQLite test focused on the persistent database path.
+CONFIG_ESP_SQLITE3_SELFTEST=n
+
+# The SQLite POSIX VFS uses ftruncate(); LittleFS registers it only with VFS directories enabled.
+CONFIG_VFS_SUPPORT_DIR=y

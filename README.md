@@ -50,6 +50,91 @@ void loop() {
 
 The application can optionally supply a health check and a pre-update safety check.
 
+## Shared telemetry viewer and storage interface
+
+ESP System exposes a backend-neutral read interface in `src/telemetry/TelemetryStore.h`.
+An application can register a store before or after `espSystem.begin()`:
+
+```cpp
+EspSystem::Telemetry::Store& telemetryStore = /* application-owned backend */;
+espSystem.setTelemetryStore(&telemetryStore); // authentication enabled by default
+```
+
+The store must outlive `System`. ESP System then adds a shared read-only viewer at
+`http://<device-hostname>.local:8080/telemetry`, with JSON endpoints for series and
+paged samples and a streamed CSV download at `/api/telemetry/export.csv`. The browser
+page displays one value series at a time, offers older/newer navigation, preserves
+quality flags, and distinguishes UTC timestamps from monotonic timestamps tied to a boot.
+CSV export streams from the backend rather than constructing a complete in-memory file.
+
+The viewer uses the existing management username/password by default. On a trusted
+isolated LAN, an application may explicitly disable viewer authentication:
+
+```cpp
+espSystem.setTelemetryStore(&telemetryStore, false);
+```
+
+An application dashboard can embed the same interface instead of reimplementing charts:
+
+```html
+<iframe title="Storage temperature history"
+        src="http://my-device.local:8080/telemetry?series=cold.storage.temperature&limit=250&compact=1">
+</iframe>
+```
+
+The `series` parameter accepts a stable series key or numeric ID. The page and its API
+remain served by port 8080, so the embedded viewer's data requests are same-origin with
+the frame; the containing application does not need a duplicate telemetry API or chart
+implementation. The application can still provide its own controls and layout around
+the frame.
+
+### SQLite recording
+
+The Arduino/IDF hybrid build can enable the recorder with the global build flag
+`-DESP_SYSTEM_SQLITE`, the `chunlinboss/esp_sqlite3` 0.3.3 and
+`joltwallet/littlefs` 1.23.3 IDF components, and a LittleFS partition labelled
+`filesystem`. The cold storage SQLite profiles provide a working configuration.
+With these present, `System::begin` and `System::loop` record free heap and Wi-Fi
+RSSI at startup and every five minutes. Disconnected RSSI is NULL. Boot ID and
+64-bit monotonic time accompany each snapshot, with UTC added when available.
+Set `config.enableSqliteTelemetry = false` to opt out. A custom store supplied
+before startup takes precedence.
+
+Applications may register additional series before startup and append up to 32
+typed observations per transaction from the application loop. IDs 65000 and
+65001 belong to the system. Give each series a stable ID, key, unit and type.
+
+```cpp
+using namespace EspSystem::Telemetry;
+static const SeriesDescriptor channels[] = {
+    {1, "room.temperature", "Room temperature", "degC", ValueType::Float64}
+};
+// Before espSystem.begin(config)
+config.telemetrySeries = channels;
+config.telemetrySeriesCount = 1;
+
+// At the application's sampling interval
+StoredSample reading;
+reading.seriesId = 1;
+reading.floatingValue = temperatureC;
+reading.hasValue = sensorValid;
+if (!espSystem.telemetry().append(espSystem.telemetryTimestamp(), &reading, 1))
+    Serial.println(espSystem.telemetry().lastError());
+```
+
+The viewer pages through indexed SQL queries. Its **SQL reports** control
+submits a selected read-only statement to `POST /api/telemetry/sql` using the
+form field `sql`. The accepted statements are advertised by the series endpoint.
+They show the latest 20 observations, up to 32 series, and the highest record ID
+pruned. The endpoint requires management credentials. Values are strings or NULL
+in these reports so 64-bit integers survive browser JSON parsing.
+
+The recorder opens `/littlefs/telemetry.db` without formatting. Schema version 1
+uses 4 KiB pages, a 64-page maximum, and FULL synchronous rollback journaling.
+Above 2,048 samples it removes the oldest 128 and advances the pruning cursor in
+the same transaction. Record IDs survive pruning and reboot. Physical journal
+headroom and power-loss behavior still require verification on the target.
+
 ## Temporary Wi-Fi radio suspension
 
 Some hardware peripherals share resources with the Wi-Fi driver. On the classic ESP32,
@@ -211,6 +296,15 @@ The 8 MiB layout preserves the same 64 KiB coredump partition and allocates more
 application slots and filesystem. CI checks both root layouts and the copies included in the
 standalone application template, and rejects tables without coredump storage.
 
+An optional `ota_4mb_sqlite.csv` profile is also provided for constrained local telemetry
+buffers. It keeps dual-slot OTA but reduces each application slot to 1.6875 MiB and expands
+LittleFS to 512 KiB. This is an alternative profile, not the default: use it only after verifying
+that the complete application image fits in **both** OTA slots with margin. A 256 KiB SQLite
+database target is a design ceiling, not a guarantee of 256 KiB usable capacity; journal,
+metadata, filesystem overhead and free-space reserve must be measured on the actual workload.
+The existing `ota_4mb.csv` remains unchanged for applications that need the larger 1.875 MiB
+slots or do not need the larger filesystem.
+
 A partition CSV is used when flashing/building a partition table; an ordinary application `.bin`
 OTA does not write a new table. If a table needs to change on an already provisioned board, schedule
 a partition-table reflash with a recovery path. The new 4 MiB table allocates the final 64 KiB of
@@ -272,3 +366,13 @@ and generated manifest in the update repository/server. Do not point deployed pr
 `main` branch of this repository.
 
 The included GitHub Action builds both the Wi-Fi bootstrap and the application template against the checked-out library source, then validates the update tools and partition-table bounds. Device-specific application repositories can use the same pattern.
+
+
+### PlatformIO public headers
+
+The library's public headers currently live under `src/` alongside their
+implementation files. `library.json` therefore sets `build.includeDir` to
+`src` and explicitly lists the public telemetry headers. When adding a public
+header that an application includes directly, update the manifest's `headers`
+list as well; otherwise PlatformIO may compile the System library itself while
+an application cannot resolve that nested include.

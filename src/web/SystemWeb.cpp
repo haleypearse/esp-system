@@ -1,8 +1,15 @@
 #include "SystemWeb.h"
+#include "../telemetry/SqliteStore.h"
 #include "../ota/OtaManager.h"
 #include "../connectivity/WifiService.h"
+#include "../telemetry/TelemetryStore.h"
+#include "TelemetryPage.h"
 #include <ArduinoJson.h>
 #include <Update.h>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 
 namespace EspSystem {
 
@@ -23,11 +30,298 @@ String htmlEscape(const String& input)
     }
     return out;
 }
+
+void appendUnsigned(String& out, uint64_t value)
+{
+    char buffer[24];
+    snprintf(buffer, sizeof(buffer), "%llu",
+             static_cast<unsigned long long>(value));
+    out += buffer;
+}
+
+void appendSigned(String& out, int64_t value)
+{
+    char buffer[24];
+    snprintf(buffer, sizeof(buffer), "%lld",
+             static_cast<long long>(value));
+    out += buffer;
+}
+
+void appendDouble(String& out, double value)
+{
+    char buffer[32];
+    snprintf(buffer, sizeof(buffer), "%.17g", value);
+    out += buffer;
+}
+
+void appendJsonString(String& out, const char* value)
+{
+    out += '"';
+    if (value) {
+        for (const unsigned char* p =
+                 reinterpret_cast<const unsigned char*>(value); *p; ++p) {
+            switch (*p) {
+                case '"': out += "\\\""; break;
+                case '\\': out += "\\\\"; break;
+                case '\b': out += "\\b"; break;
+                case '\f': out += "\\f"; break;
+                case '\n': out += "\\n"; break;
+                case '\r': out += "\\r"; break;
+                case '\t': out += "\\t"; break;
+                default:
+                    if (*p < 0x20) {
+                        char escaped[7];
+                        snprintf(escaped, sizeof(escaped), "\\u%04x", *p);
+                        out += escaped;
+                    } else {
+                        out += static_cast<char>(*p);
+                    }
+                    break;
+            }
+        }
+    }
+    out += '"';
+}
+
+const char* storeResultName(Telemetry::StoreResult result)
+{
+    switch (result) {
+        case Telemetry::StoreResult::Ok: return "ok";
+        case Telemetry::StoreResult::NotReady: return "not_ready";
+        case Telemetry::StoreResult::InvalidQuery: return "invalid_query";
+        case Telemetry::StoreResult::NotFound: return "not_found";
+        case Telemetry::StoreResult::NotSupported: return "not_supported";
+        case Telemetry::StoreResult::IoError: return "io_error";
+        default: return "unknown";
+    }
+}
+
+struct SeriesJsonContext {
+    explicit SeriesJsonContext(String& value) : body(value) {}
+    String& body;
+    bool first = true;
+};
+
+bool appendSeriesJson(void* opaque, const Telemetry::SeriesDescriptor& series)
+{
+    auto& context = *static_cast<SeriesJsonContext*>(opaque);
+    if (!context.first) context.body += ',';
+    context.first = false;
+
+    context.body += "{\"id\":";
+    context.body += String(series.id);
+    context.body += ",\"key\":";
+    appendJsonString(context.body, series.key);
+    context.body += ",\"name\":";
+    appendJsonString(context.body, series.name);
+    context.body += ",\"unit\":";
+    appendJsonString(context.body, series.unit);
+    context.body += ",\"value_type\":";
+    context.body += String(static_cast<uint8_t>(series.valueType));
+    context.body += ",\"kind\":";
+    context.body += String(static_cast<uint8_t>(series.kind));
+    context.body += ",\"aggregation\":";
+    context.body += String(static_cast<uint8_t>(series.aggregation));
+    context.body += ",\"event_driven\":";
+    context.body += series.eventDriven ? "true" : "false";
+    context.body += '}';
+    return true;
+}
+
+void appendSampleValueJson(String& out, const Telemetry::StoredSample& sample)
+{
+    if (!sample.hasValue) {
+        out += "null";
+        return;
+    }
+
+    switch (sample.valueType) {
+        case Telemetry::ValueType::Float64:
+            if (std::isfinite(sample.floatingValue)) appendDouble(out, sample.floatingValue);
+            else out += "null";
+            break;
+        case Telemetry::ValueType::UnsignedInteger:
+            appendUnsigned(out, sample.unsignedValue);
+            break;
+        case Telemetry::ValueType::Boolean:
+            out += sample.signedValue ? "true" : "false";
+            break;
+        case Telemetry::ValueType::SignedInteger:
+        case Telemetry::ValueType::Enumeration:
+        default:
+            appendSigned(out, sample.signedValue);
+            break;
+    }
+}
+
+String sampleValueCsv(const Telemetry::StoredSample& sample)
+{
+    if (!sample.hasValue) return String();
+    String value;
+    value.reserve(32);
+    switch (sample.valueType) {
+        case Telemetry::ValueType::Float64:
+            if (std::isfinite(sample.floatingValue)) appendDouble(value, sample.floatingValue);
+            break;
+        case Telemetry::ValueType::UnsignedInteger:
+            appendUnsigned(value, sample.unsignedValue);
+            break;
+        case Telemetry::ValueType::Boolean:
+            value = sample.signedValue ? "true" : "false";
+            break;
+        case Telemetry::ValueType::SignedInteger:
+        case Telemetry::ValueType::Enumeration:
+        default:
+            appendSigned(value, sample.signedValue);
+            break;
+    }
+    return value;
+}
+
+bool parseUnsignedArg(const String& text, uint64_t& value)
+{
+    if (text.isEmpty() || text[0] == '-') return false;
+    char* end = nullptr;
+    const unsigned long long parsed = strtoull(text.c_str(), &end, 10);
+    if (end == text.c_str() || !end || *end != 0) return false;
+    value = static_cast<uint64_t>(parsed);
+    return true;
+}
+
+bool parseSampleQuery(WebServer& server,
+                      Telemetry::SampleQuery& query,
+                      bool exportAll,
+                      String& error)
+{
+    uint64_t parsed = 0;
+    if (!server.hasArg("series_id") ||
+        !parseUnsignedArg(server.arg("series_id"), parsed) ||
+        parsed == 0 || parsed > UINT16_MAX) {
+        error = "series_id must be an integer from 1 to 65535";
+        return false;
+    }
+    query.seriesId = static_cast<uint16_t>(parsed);
+
+    if (server.hasArg("limit")) {
+        if (!parseUnsignedArg(server.arg("limit"), parsed) ||
+            (!exportAll && parsed == 0) ||
+            parsed > (exportAll ? UINT16_MAX : 500)) {
+            error = exportAll ? "limit must be 0 or a positive 16-bit value"
+                              : "limit must be between 1 and 500";
+            return false;
+        }
+        query.limit = static_cast<uint16_t>(parsed);
+    } else {
+        query.limit = exportAll ? 0 : 250;
+    }
+
+    if (server.hasArg("before_id")) {
+        if (!parseUnsignedArg(server.arg("before_id"), parsed) || parsed == 0) {
+            error = "before_id must be a positive integer";
+            return false;
+        }
+        query.beforeRecordId = parsed;
+    }
+    return true;
+}
+
+struct SampleJsonContext {
+    WebServer& server;
+    String buffer;
+    bool first = true;
+    uint64_t oldestId = 0;
+    uint32_t count = 0;
+
+    explicit SampleJsonContext(WebServer& s) : server(s) { buffer.reserve(1200); }
+};
+
+bool appendSampleJson(void* opaque, const Telemetry::StoredSample& sample)
+{
+    auto& context = *static_cast<SampleJsonContext*>(opaque);
+    if (!context.first) context.buffer += ',';
+    context.first = false;
+
+    context.buffer += "{\"id\":";
+    appendUnsigned(context.buffer, sample.recordId);
+    context.buffer += ",\"series_id\":";
+    context.buffer += String(sample.seriesId);
+    context.buffer += ",\"value_type\":";
+    context.buffer += String(static_cast<uint8_t>(sample.valueType));
+    context.buffer += ",\"utc_ms\":";
+    if (sample.acquiredAt.utcValid) appendSigned(context.buffer, sample.acquiredAt.utcMillis);
+    else context.buffer += "null";
+    context.buffer += ",\"monotonic_ms\":";
+    appendUnsigned(context.buffer, sample.acquiredAt.monotonicMillis);
+    context.buffer += ",\"boot_id\":";
+    context.buffer += String(sample.acquiredAt.bootId);
+    context.buffer += ",\"value\":";
+    appendSampleValueJson(context.buffer, sample);
+    context.buffer += ",\"quality_flags\":";
+    context.buffer += String(sample.qualityFlags);
+    context.buffer += ",\"sequence\":";
+    if (sample.hasSequence) appendUnsigned(context.buffer, sample.sequence);
+    else context.buffer += "null";
+    context.buffer += '}';
+
+    if (context.oldestId == 0 || sample.recordId < context.oldestId) {
+        context.oldestId = sample.recordId;
+    }
+    ++context.count;
+
+    if (context.buffer.length() >= 900) {
+        context.server.sendContent(context.buffer);
+        context.buffer = "";
+    }
+    return true;
+}
+
+struct SampleCsvContext {
+    WebServer& server;
+    String buffer;
+    explicit SampleCsvContext(WebServer& s) : server(s) { buffer.reserve(1200); }
+};
+
+bool appendSampleCsv(void* opaque, const Telemetry::StoredSample& sample)
+{
+    auto& context = *static_cast<SampleCsvContext*>(opaque);
+    appendUnsigned(context.buffer, sample.recordId);
+    context.buffer += ',';
+    context.buffer += String(sample.seriesId);
+    context.buffer += ',';
+    context.buffer += String(static_cast<uint8_t>(sample.valueType));
+    context.buffer += ',';
+    if (sample.acquiredAt.utcValid) appendSigned(context.buffer, sample.acquiredAt.utcMillis);
+    context.buffer += ',';
+    appendUnsigned(context.buffer, sample.acquiredAt.monotonicMillis);
+    context.buffer += ',';
+    context.buffer += String(sample.acquiredAt.bootId);
+    context.buffer += ',';
+    context.buffer += sampleValueCsv(sample);
+    context.buffer += ',';
+    context.buffer += String(sample.qualityFlags);
+    context.buffer += ',';
+    if (sample.hasSequence) appendUnsigned(context.buffer, sample.sequence);
+    context.buffer += static_cast<char>(10);
+
+    if (context.buffer.length() >= 900) {
+        context.server.sendContent(context.buffer);
+        context.buffer = "";
+    }
+    return true;
+}
+
 } // namespace
 
 SystemWeb::SystemWeb(OtaManager& ota, WifiService& wifi)
     : _ota(ota), _wifi(wifi)
 {
+}
+
+void SystemWeb::setTelemetryStore(Telemetry::Store* store,
+                                  bool requireAuthentication)
+{
+    _telemetryStore = store;
+    _telemetryRequireAuthentication = requireAuthentication;
 }
 
 void SystemWeb::begin(const FirmwareInfo& firmware,
@@ -89,11 +383,33 @@ bool SystemWeb::authenticateUpdate()
     return false;
 }
 
+bool SystemWeb::authenticateTelemetry()
+{
+    if (!_server) return false;
+    if (!_telemetryRequireAuthentication) return true;
+    if (_otaUsername.isEmpty() || _otaPassword.isEmpty()) {
+        _server->send(503, "text/plain; charset=utf-8",
+                      "Telemetry authentication requires otaUsername and otaPassword, "
+                      "or disable authentication for this trusted LAN.");
+        return false;
+    }
+    if (_server->authenticate(_otaUsername.c_str(), _otaPassword.c_str())) return true;
+    _server->requestAuthentication(BASIC_AUTH, "ESP System Telemetry");
+    return false;
+}
+
 void SystemWeb::setupRoutes()
 {
     _server->on("/", HTTP_GET, [this]() { handleRoot(); });
     _server->on("/update", HTTP_GET, [this]() { handleUpdatePage(); });
+    _server->on("/telemetry", HTTP_GET, [this]() { handleTelemetryPage(); });
     _server->on("/api/system", HTTP_GET, [this]() { handleStatus(); });
+#ifdef ESP_SYSTEM_SQLITE
+    _server->on("/api/telemetry/sql", HTTP_POST, [this]() { handleTelemetrySql(); });
+#endif
+    _server->on("/api/telemetry/series", HTTP_GET, [this]() { handleTelemetrySeries(); });
+    _server->on("/api/telemetry/samples", HTTP_GET, [this]() { handleTelemetrySamples(); });
+    _server->on("/api/telemetry/export.csv", HTTP_GET, [this]() { handleTelemetryCsv(); });
     _server->on("/api/update/check", HTTP_POST, [this]() {
         if (!originAllowed() || !authenticateUpdate()) return;
         const bool found = _ota.checkForUpdate();
@@ -146,10 +462,215 @@ void SystemWeb::handleStatus()
     doc["update_source"] = _ota.status().source;
     doc["rollback_available"] = _ota.rollbackAvailable();
     doc["management_port"] = _port;
+    doc["telemetry_available"] = (_telemetryStore != nullptr);
 
     String body;
     serializeJson(doc, body);
     _server->send(200, "application/json", body);
+}
+
+void SystemWeb::handleTelemetryPage()
+{
+    if (!authenticateTelemetry()) return;
+    if (!_telemetryStore) {
+        _server->send(503, "text/html; charset=utf-8",
+            "<!doctype html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'>"
+            "<title>Telemetry unavailable</title></head><body style='font-family:system-ui;max-width:720px;margin:40px auto;padding:0 18px'>"
+            "<h1>Telemetry viewer</h1><p>No telemetry storage provider is registered by this firmware.</p>"
+            "<p>The shared viewer is installed, but a storage backend must be connected before it can display data.</p>"
+            "<p><a href='/'>Back to ESP System</a></p></body></html>");
+        return;
+    }
+    _server->send_P(200, "text/html; charset=utf-8", kTelemetryPage);
+}
+
+void SystemWeb::handleTelemetrySeries()
+{
+    if (!authenticateTelemetry()) return;
+    if (!_telemetryStore) {
+        _server->send(503, "application/json", "{\"ok\":false,\"message\":\"No telemetry store registered\"}");
+        return;
+    }
+
+    String body;
+    body.reserve(2048);
+    body = "{\"ok\":true,\"series\":[";
+    SeriesJsonContext context{body};
+    const Telemetry::StoreResult result =
+        _telemetryStore->visitSeries(appendSeriesJson, &context);
+    if (result != Telemetry::StoreResult::Ok) {
+        body = "{\"ok\":false,\"message\":";
+        appendJsonString(body, storeResultName(result));
+        body += '}';
+        _server->send(503, "application/json", body);
+        return;
+    }
+
+    const Telemetry::StorageStats stats = _telemetryStore->stats();
+#ifdef ESP_SYSTEM_SQLITE
+    if (_sqlite && _telemetryStore == _sqlite) {
+        body += "],\"sql_reports\":[";
+        for (size_t i = 0; i < 3; ++i) {
+            if (i) body += ',';
+            appendJsonString(body, Telemetry::SqliteStore::reports[i]);
+        }
+    }
+#endif
+    body += "],\"storage\":{";
+    body += "\"ready\":";
+    body += stats.ready ? "true" : "false";
+    body += ",\"series_count\":";
+    appendUnsigned(body, stats.seriesCount);
+    body += ",\"observation_count\":";
+    appendUnsigned(body, stats.observationCount);
+    body += ",\"event_count\":";
+    appendUnsigned(body, stats.eventCount);
+    body += ",\"data_bytes\":";
+    appendUnsigned(body, stats.dataBytes);
+    body += ",\"filesystem_total_bytes\":";
+    appendUnsigned(body, stats.filesystemTotalBytes);
+    body += ",\"filesystem_used_bytes\":";
+    appendUnsigned(body, stats.filesystemUsedBytes);
+    body += "}}";
+    _server->send(200, "application/json", body);
+}
+
+void SystemWeb::handleTelemetrySamples()
+{
+    if (!authenticateTelemetry()) return;
+    if (!_telemetryStore) {
+        _server->send(503, "application/json", "{\"ok\":false,\"message\":\"No telemetry store registered\"}");
+        return;
+    }
+
+    Telemetry::SampleQuery query;
+    String error;
+    if (!parseSampleQuery(*_server, query, false, error)) {
+        String body = "{\"ok\":false,\"message\":";
+        appendJsonString(body, error.c_str());
+        body += '}';
+        _server->send(400, "application/json", body);
+        return;
+    }
+
+    _server->setContentLength(CONTENT_LENGTH_UNKNOWN);
+    _server->sendHeader("Cache-Control", "no-store");
+    _server->send(200, "application/json", "");
+    _server->sendContent("{\"samples\":[");
+    SampleJsonContext context(*_server);
+    const Telemetry::StoreResult result =
+        _telemetryStore->visitSamples(query, appendSampleJson, &context);
+    if (context.buffer.length()) _server->sendContent(context.buffer);
+
+    String ending = "],\"count\":";
+    ending += String(context.count);
+    ending += ",\"oldest_id\":";
+    if (context.oldestId) appendUnsigned(ending, context.oldestId);
+    else ending += "null";
+    ending += ",\"store_result\":";
+    appendJsonString(ending, storeResultName(result));
+    ending += ",\"storage\":{";
+    const Telemetry::StorageStats stats = _telemetryStore->stats();
+    ending += "\"observation_count\":";
+    appendUnsigned(ending, stats.observationCount);
+    ending += ",\"data_bytes\":";
+    appendUnsigned(ending, stats.dataBytes);
+    ending += ",\"filesystem_total_bytes\":";
+    appendUnsigned(ending, stats.filesystemTotalBytes);
+    ending += ",\"filesystem_used_bytes\":";
+    appendUnsigned(ending, stats.filesystemUsedBytes);
+    ending += "},\"diagnostics\":{";
+    const Telemetry::StoreDiagnostics diagnostics = _telemetryStore->diagnostics();
+    ending += "\"read_operations\":";
+    appendUnsigned(ending, diagnostics.readOperations);
+    ending += ",\"source_units_found\":";
+    appendUnsigned(ending, diagnostics.sourceUnitsFound);
+    ending += ",\"source_units_read\":";
+    appendUnsigned(ending, diagnostics.sourceUnitsRead);
+    ending += ",\"records_examined\":";
+    appendUnsigned(ending, diagnostics.recordsExamined);
+    ending += ",\"records_rejected\":";
+    appendUnsigned(ending, diagnostics.recordsRejected);
+    ending += ",\"records_returned\":";
+    appendUnsigned(ending, diagnostics.recordsReturned);
+    ending += ",\"invalid_values\":";
+    appendUnsigned(ending, diagnostics.invalidValues);
+    ending += ",\"last_series_id\":";
+    appendUnsigned(ending, diagnostics.lastSeriesId);
+    ending += ",\"last_result\":";
+    appendJsonString(ending, storeResultName(diagnostics.lastResult));
+    ending += ",\"last_message\":";
+    appendJsonString(ending, diagnostics.lastMessage);
+    ending += "}}";
+    _server->sendContent(ending);
+    _server->sendContent("");
+}
+
+#ifdef ESP_SYSTEM_SQLITE
+void SystemWeb::handleTelemetrySql() {
+    if (!originAllowed() || !authenticateUpdate()) return;
+    if (!_sqlite || _sqlite != _telemetryStore || !_sqlite->ready()) {
+        _server->send(503, "application/json", "{\"message\":\"SQLite unavailable\"}");
+        return;
+    }
+    JsonDocument doc;
+    JsonArray rows = doc["rows"].to<JsonArray>();
+    auto append = [](void* ctx, int n, const char* const* names, const char* const* values) {
+        JsonObject row = static_cast<JsonArray*>(ctx)->add<JsonObject>();
+        for (int i = 0; i < n; ++i) {
+            // SQLite owns its column buffers only until the next step.
+            if (values[i]) row[String(names[i])] = String(values[i]);
+            else row[String(names[i])] = nullptr;
+        }
+        return true;
+    };
+    const auto result = _sqlite->report(_server->arg("sql").c_str(), append, &rows);
+    if (result != Telemetry::StoreResult::Ok || doc.overflowed()) {
+        _server->send(result == Telemetry::StoreResult::InvalidQuery ? 400 : 503,
+                      "application/json", "{\"message\":\"SQL report unavailable or unsupported\"}");
+        return;
+    }
+    String body;
+    serializeJson(doc, body);
+    _server->send(200, "application/json", body);
+}
+#endif
+
+void SystemWeb::handleTelemetryCsv()
+{
+    if (!authenticateTelemetry()) return;
+    if (!_telemetryStore) {
+        _server->send(503, "text/plain; charset=utf-8", "No telemetry store registered.");
+        return;
+    }
+
+    Telemetry::SampleQuery query;
+    String error;
+    if (!parseSampleQuery(*_server, query, true, error)) {
+        _server->send(400, "text/plain; charset=utf-8", error);
+        return;
+    }
+
+    _server->sendHeader("Content-Disposition",
+                        String("attachment; filename=telemetry-series-") +
+                        String(query.seriesId) + ".csv");
+    _server->sendHeader("Cache-Control", "no-store");
+    _server->setContentLength(CONTENT_LENGTH_UNKNOWN);
+    _server->send(200, "text/csv; charset=utf-8", "");
+    _server->sendContent(
+        "record_id,series_id,value_type,utc_ms,monotonic_ms,boot_id,value,quality_flags,sequence\n");
+
+    SampleCsvContext context(*_server);
+    const Telemetry::StoreResult result =
+        _telemetryStore->visitSamples(query, appendSampleCsv, &context);
+    if (context.buffer.length()) _server->sendContent(context.buffer);
+    if (result != Telemetry::StoreResult::Ok) {
+        String comment = "# export ended with store_result=";
+        comment += storeResultName(result);
+        comment += static_cast<char>(10);
+        _server->sendContent(comment);
+    }
+    _server->sendContent("");
 }
 
 void SystemWeb::handleUpdatePage()
@@ -250,6 +771,7 @@ String SystemWeb::htmlPage() const
     html += "<h1>" + htmlEscape(_firmware.product) + "</h1>";
     html += "<p>Firmware <b>" + htmlEscape(_firmware.version) + "</b><br>Hardware <code>" + htmlEscape(_firmware.hardware) + "</code><br>IP <code>" + htmlEscape(_wifi.address().toString()) + "</code></p>";
     html += "<p><a href='/api/system'>System JSON</a></p>";
+    html += "<p><a href='/telemetry'>Telemetry and data</a></p>";
     if (!_otaUsername.isEmpty() && !_otaPassword.isEmpty()) html += "<p><a href='/update'>Firmware update</a></p>";
     html += "</body></html>";
     return html;

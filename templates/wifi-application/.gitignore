@@ -6,3 +6,5 @@
 .vscode/launch.json
 .vscode/ipch
 compile_commands.json
+managed_components/
+sdkconfig.esp32dev*

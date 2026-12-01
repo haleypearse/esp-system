@@ -1,6 +1,12 @@
 #include "System.h"
 #include <ESPmDNS.h>
 #include <esp_system.h>
+#ifdef ESP_SYSTEM_SQLITE
+#include <LittleFS.h>
+#include <esp_random.h>
+#include <esp_timer.h>
+#include <sys/time.h>
+#endif
 
 namespace EspSystem {
 
@@ -55,6 +61,15 @@ void System::begin(const SystemConfig& config)
         }
     }
 
+#ifdef ESP_SYSTEM_SQLITE
+    if (_config.enableSqliteTelemetry && !_customTelemetry) {
+        _bootId = esp_random();
+        if (!_bootId) _bootId = 1;
+        _web.setTelemetryStore(&_sqlite);
+        _web.setSqliteStore(&_sqlite);
+        serviceTelemetry();
+    }
+#endif
     _started = true;
 }
 
@@ -99,6 +114,9 @@ void System::loop()
     _web.loop();
     _ota.loop();
     ensureMdns();
+#ifdef ESP_SYSTEM_SQLITE
+    if (_config.enableSqliteTelemetry && !_customTelemetry) serviceTelemetry();
+#endif
 
     if (!_remoteSourceConfigured) return;
     if (_ota.status().state == OtaState::UpdateAvailable) return;
@@ -112,6 +130,55 @@ void System::loop()
         _ota.checkForUpdate();
     }
 }
+
+#ifdef ESP_SYSTEM_SQLITE
+Telemetry::Timestamp System::telemetryTimestamp() const {
+    timeval now{};
+    gettimeofday(&now, nullptr);
+    Telemetry::Timestamp at;
+    at.bootId = _bootId;
+    at.monotonicMillis = esp_timer_get_time() / 1000;
+    at.utcValid = now.tv_sec > 1700000000;
+    if (at.utcValid) at.utcMillis = int64_t(now.tv_sec) * 1000 + now.tv_usec / 1000;
+    return at;
+}
+
+void System::serviceTelemetry() {
+    using namespace Telemetry;
+    static const SeriesDescriptor health[] = {
+        {65000, "system.heap.free", "Free heap", "bytes", ValueType::UnsignedInteger},
+        {65001, "system.wifi.rssi", "Wi-Fi signal", "dBm", ValueType::SignedInteger}
+    };
+    const uint32_t now = millis();
+    if (!_sqlite.ready()) {
+        if (_nextTelemetryAttempt && int32_t(now - _nextTelemetryAttempt) < 0) return;
+        _nextTelemetryAttempt = now + 60000;
+        if (!LittleFS.begin(false, "/littlefs", 10, "filesystem")) return;
+        if (!_sqlite.open("/littlefs/telemetry.db") ||
+            !_sqlite.registerSeries(health, 2) ||
+            !_sqlite.registerSeries(_config.telemetrySeries, _config.telemetrySeriesCount)) {
+            Serial.printf("[Telemetry] %s\n", _sqlite.lastError());
+            _sqlite.close();
+            return;
+        }
+        _nextTelemetryAttempt = 0;
+        _sampledHealth = false;
+    }
+    if (_sampledHealth && now - _lastHealthSample < 300000) return;
+    _lastHealthSample = now;
+    _sampledHealth = true;
+    StoredSample samples[2];
+    samples[0].seriesId = health[0].id;
+    samples[0].valueType = health[0].valueType;
+    samples[0].unsignedValue = ESP.getFreeHeap();
+    samples[1].seriesId = health[1].id;
+    samples[1].valueType = health[1].valueType;
+    samples[1].hasValue = WiFi.status() == WL_CONNECTED;
+    if (samples[1].hasValue) samples[1].signedValue = WiFi.RSSI();
+    if (!_sqlite.append(telemetryTimestamp(), samples, 2))
+        Serial.printf("[Telemetry] %s\n", _sqlite.lastError());
+}
+#endif
 
 void System::ensureMdns()
 {

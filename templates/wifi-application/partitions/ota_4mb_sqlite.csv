@@ -1,0 +1,10 @@
+# Optional 4 MiB dual-OTA profile with a larger LittleFS telemetry buffer.
+# Use only when the complete application fits in each 1.6875 MiB OTA slot.
+# This is not the default 4 MiB layout; see README.md for migration cautions.
+# Name,       Type, SubType, Offset,   Size,     Flags
+nvs,          data, nvs,     0x9000,   0x5000,
+otadata,      data, ota,     0xE000,   0x2000,
+ota_0,        app,  ota_0,   0x10000,  0x1B0000,
+ota_1,        app,  ota_1,   0x1C0000, 0x1B0000,
+filesystem,   data, spiffs,  0x370000, 0x80000,
+coredump,     data, coredump,0x3F0000, 0x10000,

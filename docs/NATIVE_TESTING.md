@@ -10,6 +10,7 @@ Requirements:
 
 - CMake 3.16 or newer
 - A C++17 compiler
+- SQLite 3.24 or later with development headers
 
 From the repository root:
 

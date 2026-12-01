@@ -1,0 +1,29 @@
+# Arduino Core 4.0.0 runs as an ESP-IDF component in the hybrid environment.
+CONFIG_AUTOSTART_ARDUINO=y
+CONFIG_FREERTOS_HZ=1000
+
+# Constrained SQLite profile for the 4 MiB and 8 MiB storage experiments.
+CONFIG_ESP_SQLITE3_PROFILE_MINIMAL=y
+CONFIG_ESP_SQLITE3_PAGE_SIZE=4096
+CONFIG_ESP_SQLITE3_CACHE_KIB=8
+CONFIG_ESP_SQLITE3_TEMP_STORE_MEMORY=y
+CONFIG_ESP_SQLITE3_SYNCHRONOUS_FULL=y
+CONFIG_ESP_SQLITE3_SELFTEST=n
+
+# SQLite's POSIX VFS requires ftruncate support from the LittleFS component.
+CONFIG_VFS_SUPPORT_DIR=y
+
+# The SQLite image must fit both OTA slots. Optimize the IDF components for flash.
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+
+# Arduino Core 4's NetworkClientSecure compiles its TLS implementation only
+# when mbedTLS provides a PSK ciphersuite, including for CA-based clients.
+CONFIG_MBEDTLS_PSK_MODES=y
+CONFIG_MBEDTLS_KEY_EXCHANGE_PSK=y
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+
+# Preserve pending-image verification by ESP System after the first OTA boot.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+# The application retains its Serial diagnostics; omit informational IDF logs
+# to leave room for firmware updates in both 4 MiB OTA slots.
+CONFIG_LOG_DEFAULT_LEVEL_WARN=y

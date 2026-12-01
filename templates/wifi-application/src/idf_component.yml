@@ -1,0 +1,4 @@
+dependencies:
+  idf: ">=6.1.1"
+  chunlinboss/esp_sqlite3: "==0.3.3"
+  joltwallet/littlefs: "==1.23.3"
