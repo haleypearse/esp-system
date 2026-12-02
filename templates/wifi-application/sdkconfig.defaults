@@ -27,3 +27,6 @@ CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 # The application retains its Serial diagnostics; omit informational IDF logs
 # to leave room for firmware updates in both 4 MiB OTA slots.
 CONFIG_LOG_DEFAULT_LEVEL_WARN=y
+
+# SQLite uses fstat for extension; LittleFS path metadata must reflect open-file writes.
+CONFIG_LITTLEFS_FLUSH_FILE_EVERY_WRITE=y

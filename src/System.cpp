@@ -153,8 +153,19 @@ void System::serviceTelemetry() {
     if (!_sqlite.ready()) {
         if (_nextTelemetryAttempt && int32_t(now - _nextTelemetryAttempt) < 0) return;
         _nextTelemetryAttempt = now + 60000;
-        if (!LittleFS.begin(false, "/littlefs", 10, "filesystem")) return;
-        if (!_sqlite.open("/littlefs/telemetry.db") ||
+        if (!LittleFS.begin(false, "/littlefs", 10, "filesystem")) {
+            _sqlite.reportMountFailure();
+            Serial.printf("[Telemetry] %s\n", _sqlite.lastError());
+            return;
+        }
+        // Preserve a confirmed damaged database for export and diagnosis.
+        const bool recovered = LittleFS.exists("/telemetry-recovered.db");
+        bool opened = _sqlite.open(recovered ? "/littlefs/telemetry-recovered.db" : "/littlefs/telemetry.db");
+        if (!opened && !recovered && _sqlite.corrupt()) {
+            Serial.println("[Telemetry] Preserving corrupt telemetry.db; starting telemetry-recovered.db");
+            opened = _sqlite.open("/littlefs/telemetry-recovered.db");
+        }
+        if (!opened ||
             !_sqlite.registerSeries(health, 2) ||
             !_sqlite.registerSeries(_config.telemetrySeries, _config.telemetrySeriesCount)) {
             Serial.printf("[Telemetry] %s\n", _sqlite.lastError());

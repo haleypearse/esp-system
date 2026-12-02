@@ -8,6 +8,10 @@
 #include <cstring>
 #ifdef ARDUINO
 #include <LittleFS.h>
+#include <sdkconfig.h>
+#if !CONFIG_LITTLEFS_FLUSH_FILE_EVERY_WRITE
+#error "SQLite on LittleFS needs CONFIG_LITTLEFS_FLUSH_FILE_EVERY_WRITE=y in the active sdkconfig"
+#endif
 #include <esp_sqlite3.h>
 #endif
 
@@ -63,8 +67,15 @@ bool SqliteStore::error(const char* operation) const {
     return false;
 }
 
+void SqliteStore::reportMountFailure() {
+    diagnostics_.lastResult = StoreResult::NotReady;
+    snprintf(diagnostics_.lastMessage, sizeof(diagnostics_.lastMessage),
+             "LittleFS mount failed on partition filesystem; retrying in 60 seconds");
+}
+
 bool SqliteStore::open(const char* path) {
     close();
+    corrupt_ = false;
 #ifdef ARDUINO
     if (esp_sqlite3_init() != ESP_OK) return error("SQLite initialization");
 #endif
@@ -86,6 +97,15 @@ bool SqliteStore::open(const char* path) {
             (version == 1 || sqlite3_exec(db_, schema, nullptr,nullptr,nullptr) == SQLITE_OK)) return true;
     }
     error("open telemetry schema v1 (64 pages)");
+    if (db_) {
+        Statement check;
+        if (check.prepare(db_, "PRAGMA quick_check(1)")) {
+            const int rc = sqlite3_step(check.stmt);
+            corrupt_ = rc == SQLITE_CORRUPT ||
+                (rc == SQLITE_ROW && columnText(check.stmt, 0) &&
+                 strcmp(columnText(check.stmt, 0), "ok") != 0);
+        } else corrupt_ = sqlite3_errcode(db_) == SQLITE_CORRUPT;
+    }
     close();
     return false;
 }

@@ -405,6 +405,7 @@ void SystemWeb::setupRoutes()
     _server->on("/telemetry", HTTP_GET, [this]() { handleTelemetryPage(); });
     _server->on("/api/system", HTTP_GET, [this]() { handleStatus(); });
 #ifdef ESP_SYSTEM_SQLITE
+    setupFilesystemRoutes();
     _server->on("/api/telemetry/sql", HTTP_POST, [this]() { handleTelemetrySql(); });
 #endif
     _server->on("/api/telemetry/series", HTTP_GET, [this]() { handleTelemetrySeries(); });
@@ -463,6 +464,16 @@ void SystemWeb::handleStatus()
     doc["rollback_available"] = _ota.rollbackAvailable();
     doc["management_port"] = _port;
     doc["telemetry_available"] = (_telemetryStore != nullptr);
+#ifdef ESP_SYSTEM_SQLITE
+    if (_sqlite && _telemetryStore == _sqlite) {
+        const auto stats = _sqlite->stats();
+        doc["telemetry_backend"] = "sqlite";
+        doc["telemetry_ready"] = stats.ready;
+        doc["telemetry_series"] = stats.seriesCount;
+        doc["telemetry_observations"] = stats.observationCount;
+        if (!_sqlite->ready()) doc["telemetry_error"] = _sqlite->lastError();
+    }
+#endif
 
     String body;
     serializeJson(doc, body);
@@ -500,7 +511,12 @@ void SystemWeb::handleTelemetrySeries()
         _telemetryStore->visitSeries(appendSeriesJson, &context);
     if (result != Telemetry::StoreResult::Ok) {
         body = "{\"ok\":false,\"message\":";
-        appendJsonString(body, storeResultName(result));
+        const char* message = storeResultName(result);
+#ifdef ESP_SYSTEM_SQLITE
+        if (_sqlite && _telemetryStore == _sqlite && !_sqlite->ready() && *_sqlite->lastError())
+            message = _sqlite->lastError();
+#endif
+        appendJsonString(body, message);
         body += '}';
         _server->send(503, "application/json", body);
         return;
@@ -771,6 +787,9 @@ String SystemWeb::htmlPage() const
     html += "<h1>" + htmlEscape(_firmware.product) + "</h1>";
     html += "<p>Firmware <b>" + htmlEscape(_firmware.version) + "</b><br>Hardware <code>" + htmlEscape(_firmware.hardware) + "</code><br>IP <code>" + htmlEscape(_wifi.address().toString()) + "</code></p>";
     html += "<p><a href='/api/system'>System JSON</a></p>";
+#ifdef ESP_SYSTEM_SQLITE
+    html += "<p><a href='/filesystem'>Filesystem</a></p>";
+#endif
     html += "<p><a href='/telemetry'>Telemetry and data</a></p>";
     if (!_otaUsername.isEmpty() && !_otaPassword.isEmpty()) html += "<p><a href='/update'>Firmware update</a></p>";
     html += "</body></html>";

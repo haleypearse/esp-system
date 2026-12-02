@@ -376,3 +376,5 @@ implementation files. `library.json` therefore sets `build.includeDir` to
 header that an application includes directly, update the manifest's `headers`
 list as well; otherwise PlatformIO may compile the System library itself while
 an application cannot resolve that nested include.
+
+The SQLite management console provides authenticated LittleFS listing, text preview, download, and explicit format at `/filesystem`. Enable `CONFIG_LITTLEFS_FLUSH_FILE_EVERY_WRITE=y` in the active IDF configuration so SQLite sees the current file size between writes. If schema initialization fails and SQLite reports corruption, the recorder preserves the original database and starts `telemetry-recovered.db`.

@@ -16,6 +16,8 @@ public:
     SqliteStore& operator=(const SqliteStore&) = delete;
     ~SqliteStore();
     bool open(const char* path);
+    void reportMountFailure();
+    bool corrupt() const { return corrupt_; }
     void close();
     bool ready() const { return db_ != nullptr; }
     bool registerSeries(const SeriesDescriptor* series, size_t count);
@@ -32,6 +34,7 @@ public:
 
 private:
     bool error(const char* operation) const;
+    bool corrupt_ = false;
     sqlite3* db_ = nullptr;
     mutable StoreDiagnostics diagnostics_{};
 };

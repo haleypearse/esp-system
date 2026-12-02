@@ -14,7 +14,7 @@ static const char kTelemetryPage[] PROGMEM = R"HTML(
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>ESP System telemetry</title>
 <style>
-:root{font-family:system-ui,-apple-system,sans-serif;color-scheme:light dark}
+:root{font-family:system-ui,-apple-system,sans-serif;color-scheme:light;background:#fff;color:#18222b}
 body{max-width:1120px;margin:28px auto;padding:0 18px;line-height:1.45}
 h1{font-size:1.55rem;font-weight:600;margin:0 0 5px}
 small,.muted{opacity:.72}
@@ -46,6 +46,10 @@ body.compact h1,body.compact #summary,body.compact #diagnostics{display:none}
   <h1>Telemetry</h1>
   <div class="muted"><small id="device">ESP System data store</small></div>
 </header>
+<details id="system-status"><summary>System status</summary>
+  <p><a href="/api/system" target="_blank" rel="noopener">Open system JSON</a></p>
+  <pre id="system-json" style="white-space:pre-wrap"></pre>
+</details>
 <div class="toolbar">
   <label>Series
     <select id="series" aria-label="Telemetry series"></select>
@@ -138,7 +142,10 @@ body.compact h1,body.compact #summary,body.compact #diagnostics{display:none}
     canvas.height = Math.floor(height * ratio);
     const ctx = canvas.getContext('2d');
     ctx.scale(ratio, ratio);
-    ctx.clearRect(0, 0, width, height);
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, width, height);
+    ctx.fillStyle = '#344556';
+    ctx.strokeStyle = '#728397';
 
     const values = rows.map(chartValue).filter(v => v !== null);
     if (!values.length) {
@@ -172,9 +179,10 @@ body.compact h1,body.compact #summary,body.compact #diagnostics{display:none}
       }
       const px = left + (rows.length <= 1 ? 0 : index * (right-left) / (rows.length-1));
       const py = y(value);
-      if (!started) { ctx.moveTo(px,py); started = true; }
+      if (!started) { ctx.moveTo(px,py); ctx.fillRect(px-1.5,py-1.5,3,3); started = true; }
       else ctx.lineTo(px,py);
     });
+    ctx.strokeStyle = '#00668c';
     ctx.lineWidth = 1.8;
     ctx.stroke();
     ctx.textAlign = 'left';
@@ -297,7 +305,18 @@ body.compact h1,body.compact #summary,body.compact #diagnostics{display:none}
       el('sql-result').textContent = JSON.stringify(data.rows,null,2);
     } catch (error) { el('sql-result').textContent = error.message; }
   });
-  el('refresh').addEventListener('click', () => loadSamples(null));
+  el('system-status').addEventListener('toggle', async () => {
+    if (!el('system-status').open) return;
+    try {
+      const response = await fetch('/api/system', {cache:'no-store'});
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      el('system-json').textContent = JSON.stringify(await response.json(),null,2);
+    } catch (error) { el('system-json').textContent = error.message; }
+  });
+  el('refresh').addEventListener('click', () => {
+    if (el('series').value) loadSamples(null);
+    else loadSeries().catch(error => { el('message').textContent = error.message; });
+  });
   el('newest').addEventListener('click', () => loadSamples(null));
   el('older').addEventListener('click', () => { if (oldestId) loadSamples(oldestId); });
   el('series').addEventListener('change', () => loadSamples(null));

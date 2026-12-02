@@ -29,6 +29,7 @@ public:
                            bool requireAuthentication = true);
 
 #ifdef ESP_SYSTEM_SQLITE
+    void setFilesystemChanged(void (*fn)(bool)) { _filesystemChanged = fn; }
     void setSqliteStore(Telemetry::SqliteStore* store) { _sqlite = store; }
 #endif
     bool enabled() const { return _enabled; }
@@ -59,6 +60,8 @@ private:
 #ifdef ESP_SYSTEM_SQLITE
     Telemetry::SqliteStore* _sqlite = nullptr;
     void handleTelemetrySql();
+    void setupFilesystemRoutes();
+    void (*_filesystemChanged)(bool) = nullptr;
 #endif
     bool _telemetryRequireAuthentication = true;
     FirmwareInfo _firmware;
