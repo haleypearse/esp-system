@@ -67,6 +67,7 @@ struct Timestamp {
 
 // Descriptors are registered once and stored separately from observations.
 // String ownership/lifetime is left to the registry/backend layer.
+#define ESP_SYSTEM_SERIES_DISPLAY_OPTIONS 1
 struct SeriesDescriptor {
     uint16_t id = 0;                 // Stable within a retained data set.
     const char* key = nullptr;       // Machine-stable name, e.g. "cold.storage.temperature".
@@ -76,6 +77,9 @@ struct SeriesDescriptor {
     SeriesKind kind = SeriesKind::Gauge;
     AggregationKind aggregation = AggregationKind::NumericStatistics;
     bool eventDriven = false;
+    int8_t precision = -1; // Display decimals, or -1 for automatic formatting.
+    bool visibleByDefault = false;
+    uint16_t rangeSeconds = 0; // UTC buckets for numeric gauges; zero disables rollups.
 };
 
 struct NumericObservation {

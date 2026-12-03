@@ -122,6 +122,10 @@ bool appendSeriesJson(void* opaque, const Telemetry::SeriesDescriptor& series)
     context.body += String(static_cast<uint8_t>(series.kind));
     context.body += ",\"aggregation\":";
     context.body += String(static_cast<uint8_t>(series.aggregation));
+    context.body += ",\"precision\":";
+    context.body += String(int(series.precision));
+    context.body += ",\"visible_by_default\":";
+    context.body += series.visibleByDefault ? "true" : "false";
     context.body += ",\"event_driven\":";
     context.body += series.eventDriven ? "true" : "false";
     context.body += '}';
@@ -525,8 +529,10 @@ void SystemWeb::handleTelemetrySeries()
     const Telemetry::StorageStats stats = _telemetryStore->stats();
 #ifdef ESP_SYSTEM_SQLITE
     if (_sqlite && _telemetryStore == _sqlite) {
-        body += "],\"sql_reports\":[";
-        for (size_t i = 0; i < 3; ++i) {
+        body += "],\"range_report\":";
+        appendJsonString(body, Telemetry::SqliteStore::reports[3]);
+        body += ",\"sql_reports\":[";
+        for (size_t i = 0; i < sizeof(Telemetry::SqliteStore::reports)/sizeof(Telemetry::SqliteStore::reports[0]); ++i) {
             if (i) body += ',';
             appendJsonString(body, Telemetry::SqliteStore::reports[i]);
         }

@@ -25,7 +25,7 @@ public:
     StoreResult visitSeries(SeriesVisitor visitor, void* context) const override;
     StoreResult visitSamples(const SampleQuery&, SampleVisitor, void*) const override;
     // Only these bounded statements can be executed through the management UI.
-    static const char* const reports[3];
+    static const char* const reports[4];
     using ReportVisitor = bool (*)(void*, int, const char* const*, const char* const*);
     StoreResult report(const char* sql, ReportVisitor visitor, void* context) const;
     StorageStats stats() const override;

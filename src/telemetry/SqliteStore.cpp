@@ -90,13 +90,22 @@ bool SqliteStore::open(const char* path) {
             "CREATE INDEX samples_by_series ON samples(series_id,id);"
             "CREATE TABLE retention(pruned_through INTEGER NOT NULL);INSERT INTO retention VALUES(0);"
             "PRAGMA user_version=1;COMMIT;";
-        if ((version == 0 || version == 1) &&
+        if ((version >= 0 && version <= 2) &&
             sqlite3_exec(db_, "PRAGMA page_size=4096;PRAGMA journal_mode=DELETE;PRAGMA synchronous=FULL;"
                              "PRAGMA foreign_keys=ON;PRAGMA cache_size=-8;PRAGMA temp_store=MEMORY;", nullptr,nullptr,nullptr) == SQLITE_OK &&
             scalar(db_, "PRAGMA page_size") == 4096 && scalar(db_, "PRAGMA max_page_count=64") == 64 &&
-            (version == 1 || sqlite3_exec(db_, schema, nullptr,nullptr,nullptr) == SQLITE_OK)) return true;
+            (version != 0 || sqlite3_exec(db_, schema, nullptr,nullptr,nullptr) == SQLITE_OK)) {
+            const char* upgrade =
+                "BEGIN;ALTER TABLE series ADD COLUMN precision INTEGER DEFAULT -1;"
+                "ALTER TABLE series ADD COLUMN visible INTEGER DEFAULT 0;"
+                "ALTER TABLE series ADD COLUMN range_seconds INTEGER DEFAULT 0;"
+                "CREATE TABLE ranges(series_id INTEGER, start_ms INTEGER, seconds INTEGER,"
+                "low REAL,high REAL,total REAL,n INTEGER,PRIMARY KEY(start_ms,series_id,seconds)) WITHOUT ROWID;"
+                "PRAGMA user_version=2;COMMIT;";
+            if (version == 2 || sqlite3_exec(db_, upgrade, nullptr,nullptr,nullptr) == SQLITE_OK) return true;
+        }
     }
-    error("open telemetry schema v1 (64 pages)");
+    error("open telemetry schema v2 (64 pages)");
     if (db_) {
         Statement check;
         if (check.prepare(db_, "PRAGMA quick_check(1)")) {
@@ -114,8 +123,8 @@ bool SqliteStore::registerSeries(const SeriesDescriptor* series, size_t count) {
     if (!ready() || (!series && count)) return false;
     Statement insert;
     // Refuse to reinterpret stored history when an ID, key or value type changes.
-    if (!insert.prepare(db_, "INSERT INTO series VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
-                             "name=excluded.name WHERE series.key=excluded.key AND series.value_type=excluded.value_type "
+    if (!insert.prepare(db_, "INSERT INTO series VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET "
+                             "name=excluded.name,precision=excluded.precision,visible=excluded.visible,range_seconds=excluded.range_seconds WHERE series.key=excluded.key AND series.value_type=excluded.value_type "
                              "AND series.unit=excluded.unit AND series.kind=excluded.kind "
                              "AND series.aggregation=excluded.aggregation AND series.event_driven=excluded.event_driven") ||
         sqlite3_exec(db_, "BEGIN", nullptr,nullptr,nullptr) != SQLITE_OK) return error("register series");
@@ -126,7 +135,10 @@ bool SqliteStore::registerSeries(const SeriesDescriptor* series, size_t count) {
             sqlite3_bind_text(stmt,3,s.name,-1,SQLITE_STATIC) || sqlite3_bind_text(stmt,4,s.unit,-1,SQLITE_STATIC) ||
             sqlite3_bind_int(stmt,5,int(s.valueType)) || sqlite3_bind_int(stmt,6,int(s.kind)) ||
             sqlite3_bind_int(stmt,7,int(s.aggregation)) || sqlite3_bind_int(stmt,8,s.eventDriven) ||
-            sqlite3_step(stmt) != SQLITE_DONE || sqlite3_changes(db_) != 1) {
+            s.precision < -1 || s.precision > 9 ||
+            (s.rangeSeconds && (s.kind != SeriesKind::Gauge || s.aggregation != AggregationKind::NumericStatistics)) ||
+            sqlite3_bind_int(stmt,9,s.precision) || sqlite3_bind_int(stmt,10,s.visibleByDefault) ||
+            sqlite3_bind_int(stmt,11,s.rangeSeconds) || sqlite3_step(stmt) != SQLITE_DONE || sqlite3_changes(db_) != 1) {
             error("invalid or conflicting series registration");
             sqlite3_exec(db_, "ROLLBACK", nullptr,nullptr,nullptr);
             return false;
@@ -154,6 +166,15 @@ bool SqliteStore::append(const Timestamp& at, const StoredSample* samples, size_
     Statement insert;
     ok = ok && insert.prepare(db_, "INSERT INTO samples(series_id,utc_ms,monotonic_ms,boot_id,value,quality,sequence) "
                                    "SELECT id,?,?,?,?,?,? FROM series WHERE id=? AND value_type=?");
+    // Summarize newly ingested UTC observations in the same transaction as the raw snapshot.
+    Statement summarize;
+    if (ok && at.utcValid) ok = summarize.prepare(db_,
+        "INSERT INTO ranges SELECT s.id,(r.utc_ms/(s.range_seconds*1000))*(s.range_seconds*1000),"
+        "s.range_seconds,r.value,r.value,r.value,1 FROM samples r JOIN series s ON s.id=r.series_id "
+        "WHERE r.id=? AND s.range_seconds>0 AND (r.quality & 1)=0 AND r.value IS NOT NULL "
+        "ON CONFLICT(start_ms,series_id,seconds) DO UPDATE SET low=min(low,excluded.low),"
+        "high=max(high,excluded.high),total=total+excluded.total,n=n+1");
+    bool wroteRange = false;
     for (size_t i = 0; ok && i < count; ++i) {
         const auto& s = samples[i];
         sqlite3_stmt* stmt = insert.stmt;
@@ -175,11 +196,21 @@ bool SqliteStore::append(const Timestamp& at, const StoredSample* samples, size_
              (!s.hasSequence || bindUnsigned(stmt,6,s.sequence)) &&
              sqlite3_bind_int(stmt,7,s.seriesId) == SQLITE_OK && sqlite3_bind_int(stmt,8,int(s.valueType)) == SQLITE_OK &&
              sqlite3_step(stmt) == SQLITE_DONE && sqlite3_changes(db_) == 1;
+        if (ok && at.utcValid) {
+            sqlite3_bind_int64(summarize.stmt,1,sqlite3_last_insert_rowid(db_));
+            ok = sqlite3_step(summarize.stmt) == SQLITE_DONE;
+            wroteRange |= sqlite3_changes(db_) != 0;
+            sqlite3_reset(summarize.stmt);
+        }
         if (ok) {
             sqlite3_reset(stmt);
             sqlite3_clear_bindings(stmt);
         }
     }
+    if (ok && wroteRange) ok = sqlite3_exec(db_,
+        "DELETE FROM ranges WHERE (start_ms,series_id,seconds) IN "
+        "(SELECT start_ms,series_id,seconds FROM ranges ORDER BY start_ms DESC,series_id,seconds LIMIT -1 OFFSET 128)",
+        nullptr,nullptr,nullptr) == SQLITE_OK;
     if (ok && sqlite3_exec(db_, "COMMIT", nullptr,nullptr,nullptr) == SQLITE_OK) return true;
     error("append telemetry snapshot");
     sqlite3_exec(db_, "ROLLBACK", nullptr,nullptr,nullptr);
@@ -190,14 +221,16 @@ StoreResult SqliteStore::visitSeries(SeriesVisitor visitor, void* context) const
     if (!ready()) return StoreResult::NotReady;
     if (!visitor) return StoreResult::InvalidQuery;
     Statement query;
-    if (!query.prepare(db_, "SELECT id,key,name,unit,value_type,kind,aggregation,event_driven FROM series ORDER BY id"))
+    if (!query.prepare(db_, "SELECT id,key,name,unit,value_type,kind,aggregation,event_driven,precision,visible,range_seconds FROM series ORDER BY id"))
         return StoreResult::IoError;
     int rc;
     while ((rc = sqlite3_step(query.stmt)) == SQLITE_ROW) {
         auto* s = query.stmt;
         SeriesDescriptor descriptor{static_cast<uint16_t>(sqlite3_column_int(s,0)),
             columnText(s,1),columnText(s,2),columnText(s,3),ValueType(sqlite3_column_int(s,4)),
-            SeriesKind(sqlite3_column_int(s,5)),AggregationKind(sqlite3_column_int(s,6)),sqlite3_column_int(s,7) != 0};
+            SeriesKind(sqlite3_column_int(s,5)),AggregationKind(sqlite3_column_int(s,6)),sqlite3_column_int(s,7) != 0,
+            static_cast<int8_t>(sqlite3_column_int(s,8)),sqlite3_column_int(s,9) != 0,
+            static_cast<uint16_t>(sqlite3_column_int(s,10))};
         if (!visitor(context,descriptor)) return StoreResult::Ok;
     }
     return rc == SQLITE_DONE ? StoreResult::Ok : StoreResult::IoError;
@@ -247,7 +280,8 @@ StoreResult SqliteStore::visitSamples(const SampleQuery& filter, SampleVisitor v
 const char* const SqliteStore::reports[] = {
     "SELECT id, series_id, utc_ms, monotonic_ms, boot_id, value, quality FROM samples ORDER BY id DESC LIMIT 20",
     "SELECT id, substr(key,1,80) AS key, substr(unit,1,16) AS unit, value_type FROM series ORDER BY id LIMIT 32",
-    "SELECT pruned_through FROM retention LIMIT 1"
+    "SELECT pruned_through FROM retention LIMIT 1",
+    "SELECT series_id,start_ms,seconds,low,high,total/n AS mean,n FROM ranges ORDER BY start_ms DESC,series_id LIMIT 32"
 };
 
 StoreResult SqliteStore::report(const char* sql, ReportVisitor visitor, void* context) const {

@@ -145,8 +145,8 @@ Telemetry::Timestamp System::telemetryTimestamp() const {
 
 void System::serviceTelemetry() {
     using namespace Telemetry;
-    static const SeriesDescriptor health[] = {
-        {65000, "system.heap.free", "Free heap", "bytes", ValueType::UnsignedInteger},
+    const SeriesDescriptor health[] = {
+        {65000, "system.heap.free", "Free heap", "bytes", ValueType::UnsignedInteger, SeriesKind::Gauge, AggregationKind::NumericStatistics, false, 0, !_config.telemetrySeriesCount},
         {65001, "system.wifi.rssi", "Wi-Fi signal", "dBm", ValueType::SignedInteger}
     };
     const uint32_t now = millis();

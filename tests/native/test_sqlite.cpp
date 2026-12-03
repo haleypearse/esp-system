@@ -19,7 +19,67 @@ static bool firstValue(void* context, int, const char* const*, const char* const
     return false;
 }
 
+static void testRanges() {
+    char path[] = "/tmp/esp-system-ranges-XXXXXX";
+    ::close(mkstemp(path));
+    sqlite3* db = nullptr;
+    assert(sqlite3_open(path,&db) == SQLITE_OK);
+    assert(sqlite3_exec(db,
+        "CREATE TABLE series(id INTEGER PRIMARY KEY,key TEXT UNIQUE,name,unit,value_type,kind,aggregation,event_driven);"
+        "CREATE TABLE samples(id INTEGER PRIMARY KEY AUTOINCREMENT,series_id,utc_ms,monotonic_ms,boot_id,value,quality,sequence);"
+        "CREATE INDEX samples_by_series ON samples(series_id,id);"
+        "CREATE TABLE retention(pruned_through);INSERT INTO retention VALUES(0);"
+        "INSERT INTO series VALUES(1,'temp','Storage','C',0,0,0,0);"
+        "INSERT INTO samples VALUES(1,1,500,500,1,9,0,NULL);PRAGMA user_version=1;",
+        nullptr,nullptr,nullptr)==SQLITE_OK);
+    sqlite3_close(db);
+    SqliteStore store;
+    assert(store.open(path));
+    SeriesDescriptor d{1,"temp","Storage","C",ValueType::Float64,SeriesKind::Gauge,
+                       AggregationKind::NumericStatistics,false,1,true,60};
+    assert(store.registerSeries(&d,1));
+    assert(store.stats().observationCount==1);
+    Timestamp at{1000,1000,1,true};
+    StoredSample samples[2];
+    samples[0].seriesId=1;
+    samples[0].floatingValue=-3;
+    assert(!store.append(at,samples,2)); // Unknown second series rolls back the bucket too.
+    assert(store.append(at,samples,1));
+    samples[0].floatingValue=5;
+    assert(store.append(at,samples,1));
+    samples[0].qualityFlags=qualityBits(Quality::Invalid);
+    assert(store.append(at,samples,1));
+    samples[0].qualityFlags=0;
+    at.utcValid=false;
+    assert(store.append(at,samples,1));
+    store.close();
+    assert(store.open(path));
+    assert(sqlite3_open(path,&db)==SQLITE_OK);
+    auto scalar=[&](const char* sql){
+        sqlite3_stmt* stmt=nullptr;
+        assert(sqlite3_prepare_v2(db,sql,-1,&stmt,nullptr)==SQLITE_OK);
+        assert(sqlite3_step(stmt)==SQLITE_ROW);
+        int result=sqlite3_column_int(stmt,0);
+        sqlite3_finalize(stmt);
+        return result;
+    };
+    assert(scalar("SELECT n=2 AND low=-3 AND high=5 AND total/n=1 FROM ranges")==1);
+    assert(scalar("SELECT precision=1 AND visible=1 AND range_seconds=60 FROM series")==1);
+    at.utcValid=true;
+    for(int i=1;i<=2110;++i){
+        at.utcMillis=60000LL*i;
+        assert(store.append(at,samples,1));
+    }
+    assert(scalar("SELECT count(*) FROM ranges")==128);
+    assert(scalar("SELECT min(start_ms)/60000 FROM ranges")==2110-127);
+    assert(store.stats().observationCount<=2048 && store.stats().dataBytes<=262144);
+    sqlite3_close(db);
+    store.close();
+    std::remove(path);
+}
+
 int main() {
+    testRanges();
     char path[] = "/tmp/esp-system-telemetry-XXXXXX";
     int fd = mkstemp(path);
     assert(fd >= 0);
@@ -80,7 +140,7 @@ int main() {
     store.close();
     sqlite3* db = nullptr;
     assert(sqlite3_open(path,&db) == SQLITE_OK);
-    assert(sqlite3_exec(db,"PRAGMA user_version=2",nullptr,nullptr,nullptr) == SQLITE_OK);
+    assert(sqlite3_exec(db,"PRAGMA user_version=3",nullptr,nullptr,nullptr) == SQLITE_OK);
     sqlite3_close(db);
     assert(!store.open(path));
     std::remove(path);
