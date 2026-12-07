@@ -260,6 +260,16 @@ bool appendSampleJson(void* opaque, const Telemetry::StoredSample& sample)
     context.buffer += String(sample.acquiredAt.bootId);
     context.buffer += ",\"value\":";
     appendSampleValueJson(context.buffer, sample);
+    if (sample.represented) {
+        context.buffer += ",\"count\":";
+        appendUnsigned(context.buffer,sample.represented);
+        context.buffer += ",\"end\":";
+        appendSigned(context.buffer,sample.endUtcMillis);
+        context.buffer += ",\"low\":";
+        appendDouble(context.buffer,sample.minimum);
+        context.buffer += ",\"high\":";
+        appendDouble(context.buffer,sample.maximum);
+    }
     context.buffer += ",\"quality_flags\":";
     context.buffer += String(sample.qualityFlags);
     context.buffer += ",\"sequence\":";
@@ -305,6 +315,14 @@ bool appendSampleCsv(void* opaque, const Telemetry::StoredSample& sample)
     context.buffer += String(sample.qualityFlags);
     context.buffer += ',';
     if (sample.hasSequence) appendUnsigned(context.buffer, sample.sequence);
+    context.buffer += ',';
+    appendUnsigned(context.buffer,sample.represented ? sample.represented : 1);
+    context.buffer += ',';
+    if (sample.represented) appendSigned(context.buffer,sample.endUtcMillis);
+    context.buffer += ',';
+    if (sample.represented) appendDouble(context.buffer,sample.minimum);
+    context.buffer += ',';
+    if (sample.represented) appendDouble(context.buffer,sample.maximum);
     context.buffer += static_cast<char>(10);
 
     if (context.buffer.length() >= 900) {
@@ -410,6 +428,7 @@ void SystemWeb::setupRoutes()
     _server->on("/api/system", HTTP_GET, [this]() { handleStatus(); });
 #ifdef ESP_SYSTEM_SQLITE
     setupFilesystemRoutes();
+    _server->on("/api/system/events", HTTP_GET, [this]() { handleEvents(); });
     _server->on("/api/telemetry/sql", HTTP_POST, [this]() { handleTelemetrySql(); });
 #endif
     _server->on("/api/telemetry/series", HTTP_GET, [this]() { handleTelemetrySeries(); });
@@ -476,6 +495,7 @@ void SystemWeb::handleStatus()
         doc["telemetry_series"] = stats.seriesCount;
         doc["telemetry_observations"] = stats.observationCount;
         if (!_sqlite->ready()) doc["telemetry_error"] = _sqlite->lastError();
+        if (*_sqlite->lastError()) doc["telemetry_last_diagnostic"] = _sqlite->lastError();
     }
 #endif
 
@@ -517,7 +537,7 @@ void SystemWeb::handleTelemetrySeries()
         body = "{\"ok\":false,\"message\":";
         const char* message = storeResultName(result);
 #ifdef ESP_SYSTEM_SQLITE
-        if (_sqlite && _telemetryStore == _sqlite && !_sqlite->ready() && *_sqlite->lastError())
+        if (_sqlite && _telemetryStore == _sqlite && *_sqlite->lastError())
             message = _sqlite->lastError();
 #endif
         appendJsonString(body, message);
@@ -629,6 +649,40 @@ void SystemWeb::handleTelemetrySamples()
 }
 
 #ifdef ESP_SYSTEM_SQLITE
+void SystemWeb::handleEvents() {
+    if (!authenticateUpdate()) return;
+    if (!_sqlite) { _server->send(503,"application/json","{}"); return; }
+    _sqlite->flushEvents();
+    _server->setContentLength(CONTENT_LENGTH_UNKNOWN);
+    _server->sendHeader("Cache-Control","no-store");
+    _server->send(200,"application/json","");
+    _server->sendContent("{\"events\":[");
+    struct Stream { WebServer* server; bool first; } stream{_server.get(),true};
+    auto emit = [](void* ctx,int n,const char* const* names,const char* const* values) {
+        auto& out=*static_cast<Stream*>(ctx);
+        String row=out.first?"{":",{";
+        out.first=false;
+        for (int i=0;i<n;++i) {
+            if(i) row+=',';
+            appendJsonString(row,names[i]);row+=':';
+            appendJsonString(row,values[i] ? values[i] : "");
+        }
+        row+='}';out.server->sendContent(row);return true;
+    };
+    auto result=_sqlite->report(Telemetry::SqliteStore::reports[4],emit,&stream);
+    for (unsigned i=0;i<_sqlite->pendingCount();++i) {
+        const auto& event=_sqlite->pendingEvent(i);
+        String stamp=String(static_cast<long long>(event.epoch));
+        const char* keys[]={"epoch","source","message","storage"};
+        const char* values[]={stamp.c_str(),event.source,event.message,"RAM"};
+        emit(&stream,4,keys,values);
+    }
+    String end="],\"store_result\":";
+    appendJsonString(end,storeResultName(result));end+=",\"last_diagnostic\":";
+    appendJsonString(end,_sqlite->lastError());end+='}';
+    _server->sendContent(end);_server->sendContent("");
+}
+
 void SystemWeb::handleTelemetrySql() {
     if (!originAllowed() || !authenticateUpdate()) return;
     if (!_sqlite || _sqlite != _telemetryStore || !_sqlite->ready()) {
@@ -680,7 +734,7 @@ void SystemWeb::handleTelemetryCsv()
     _server->setContentLength(CONTENT_LENGTH_UNKNOWN);
     _server->send(200, "text/csv; charset=utf-8", "");
     _server->sendContent(
-        "record_id,series_id,value_type,utc_ms,monotonic_ms,boot_id,value,quality_flags,sequence\n");
+        "record_id,series_id,value_type,utc_ms,monotonic_ms,boot_id,value,quality_flags,sequence,count,end_utc_ms,minimum,maximum\n");
 
     SampleCsvContext context(*_server);
     const Telemetry::StoreResult result =
@@ -794,6 +848,7 @@ String SystemWeb::htmlPage() const
     html += "<p>Firmware <b>" + htmlEscape(_firmware.version) + "</b><br>Hardware <code>" + htmlEscape(_firmware.hardware) + "</code><br>IP <code>" + htmlEscape(_wifi.address().toString()) + "</code></p>";
     html += "<p><a href='/api/system'>System JSON</a></p>";
 #ifdef ESP_SYSTEM_SQLITE
+    html += "<p><a href='/api/system/events'>System events</a></p>";
     html += "<p><a href='/filesystem'>Filesystem</a></p>";
 #endif
     html += "<p><a href='/telemetry'>Telemetry and data</a></p>";

@@ -98,6 +98,7 @@ private:
 #ifdef ESP_SYSTEM_SQLITE
     bool _customTelemetry = false;
     void serviceTelemetry();
+    uint32_t _lastEventFlush = 0;
     Telemetry::SqliteStore _sqlite;
     uint32_t _bootId = 0;
     uint32_t _nextTelemetryAttempt = 0;

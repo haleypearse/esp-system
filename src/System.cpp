@@ -175,6 +175,10 @@ void System::serviceTelemetry() {
         _nextTelemetryAttempt = 0;
         _sampledHealth = false;
     }
+    if (_sqlite.pendingCount() && now - _lastEventFlush >= 5000) {
+        _lastEventFlush = now;
+        _sqlite.flushEvents();
+    }
     if (_sampledHealth && now - _lastHealthSample < 300000) return;
     _lastHealthSample = now;
     _sampledHealth = true;

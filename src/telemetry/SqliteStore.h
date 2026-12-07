@@ -19,13 +19,19 @@ public:
     void reportMountFailure();
     bool corrupt() const { return corrupt_; }
     void close();
+    // Queued events survive transient database failures during this boot.
+    void logEvent(const char* source, const char* message) const;
+    void flushEvents() const;
+    struct Event { int64_t epoch; char source[24]; char message[112]; };
+    unsigned pendingCount() const { return pendingCount_; }
+    const Event& pendingEvent(unsigned i) const { return pending_[(head_+i)%8]; }
     bool ready() const { return db_ != nullptr; }
     bool registerSeries(const SeriesDescriptor* series, size_t count);
     bool append(const Timestamp& at, const StoredSample* samples, size_t count);
     StoreResult visitSeries(SeriesVisitor visitor, void* context) const override;
     StoreResult visitSamples(const SampleQuery&, SampleVisitor, void*) const override;
     // Only these bounded statements can be executed through the management UI.
-    static const char* const reports[4];
+    static const char* const reports[5];
     using ReportVisitor = bool (*)(void*, int, const char* const*, const char* const*);
     StoreResult report(const char* sql, ReportVisitor visitor, void* context) const;
     StorageStats stats() const override;
@@ -34,6 +40,9 @@ public:
 
 private:
     bool error(const char* operation) const;
+    mutable Event pending_[8]{};
+    mutable unsigned head_ = 0, pendingCount_ = 0;
+    StoreResult readError(const char* operation) const;
     bool corrupt_ = false;
     sqlite3* db_ = nullptr;
     mutable StoreDiagnostics diagnostics_{};

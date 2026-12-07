@@ -59,6 +59,7 @@ private:
     Telemetry::Store* _telemetryStore = nullptr;
 #ifdef ESP_SYSTEM_SQLITE
     Telemetry::SqliteStore* _sqlite = nullptr;
+    void handleEvents();
     void handleTelemetrySql();
     void setupFilesystemRoutes();
     void (*_filesystemChanged)(bool) = nullptr;

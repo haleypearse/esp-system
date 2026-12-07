@@ -55,7 +55,6 @@ body.compact h1,body.compact #summary,body.compact #diagnostics{display:none}
 </details>
 <div class="toolbar">
   <div id="series" role="group" aria-label="Telemetry series"></div>
-  <label>View<select id="mode"><option value="raw">Raw samples</option></select></label>
   <label>Rows per page
     <select id="limit" aria-label="Rows per page">
       <option value="100">100</option>
@@ -89,6 +88,7 @@ body.compact h1,body.compact #summary,body.compact #diagnostics{display:none}
 <small>Scroll to zoom time around the pointer. The vertical labels follow the last active series you selected. Hover or tap a point to inspect it.</small>
 <div id="point" role="status"></div>
 <details><summary>Statistics for visible horizontal range</summary><div id="stats"></div></details>
+<p id="events-link"><a href="/api/system/events" target="_blank" rel="noopener">System event log</a></p>
 <div id="message" role="status"></div>
 <table>
   <thead><tr><th>Series</th><th>Time</th><th>Value</th><th>Quality</th><th>Record / count</th></tr></thead>
@@ -99,10 +99,9 @@ body.compact h1,body.compact #summary,body.compact #diagnostics{display:none}
   const el = id => document.getElementById(id);
   const params = new URLSearchParams(location.search);
   let descriptors = [];
-  let revision = 0, rangeReport, reportRows = [], pages = new Map();
+  let revision = 0, pages = new Map();
   const selected = new Set();
   const color = d => 'hsl('+((descriptors.indexOf(d)*137+197)%360)+' 66% 32%)';
-  const rangeMode = () => el('mode').value === 'ranges';
   const number = (n,d) => d.precision >= 0 ? Number(n).toFixed(d.precision) : String(Number(Number(n).toPrecision(6)));
 
   if (params.get('compact') === '1') document.body.classList.add('compact');
@@ -154,18 +153,14 @@ body.compact h1,body.compact #summary,body.compact #diagnostics{display:none}
   const xOf = r => boot == null ? r.utc_ms : r.boot_id===boot ? r.monotonic_ms : null;
   const valid = r => chartValue(r)!==null && !(r.quality_flags & 1);
   function chartData(){
-    traces=[...selected].map(d=>({d,rows:rangeMode()
-      ? reportRows.filter(r=>Number(r.series_id)===d.id).map(r=>({
-          utc_ms:Number(r.start_ms), end:Number(r.start_ms)+Number(r.seconds)*1000,
-          value:Number(r.mean),low:Number(r.low),high:Number(r.high),count:Number(r.n)}))
-      : (pages.get(d)?.samples || []).slice().reverse()}));
+    traces=[...selected].map(d=>({d,rows:(pages.get(d)?.samples || []).slice().reverse()}));
     const all=traces.flatMap(t=>t.rows);
     boot=all.some(r=>r.utc_ms!=null) ? null : all.at(-1)?.boot_id;
     const xs=all.filter(r=>xOf(r)!=null).flatMap(r=>[xOf(r),r.end ?? xOf(r)]);
     bounds=domain(xs,1000);view=bounds.slice();
     const omitted=all.filter(r=>xOf(r)==null).length;
     el('message').textContent=!selected.size ? 'Select a series.' : !xs.length ?
-      (rangeMode()?'No compacted ranges for these series yet.':'No samples in this page.') :
+      'No samples in this page.' :
       omitted ? omitted+' samples without a comparable timestamp are listed in the table.' : '';
     drawChart();
     const body=el('rows');body.replaceChildren();
@@ -173,7 +168,7 @@ body.compact h1,body.compact #summary,body.compact #diagnostics{display:none}
     const owners=new Map(traces.flatMap(t=>t.rows.map(r=>[r,t.d])));
     for(const r of all){
       const d=owners.get(r),tr=document.createElement('tr');
-      for(const v of [d.name,displayTime(r),reading(r,d),r.count?'valid samples':qualityText(r.quality_flags),r.count??r.id]){
+      for(const v of [d.name,displayTime(r),reading(r,d),qualityText(r.quality_flags),r.count??r.id]){
         const cell=document.createElement('td');cell.textContent=v;tr.append(cell);
       }
       body.append(tr);
@@ -219,6 +214,7 @@ body.compact h1,body.compact #summary,body.compact #diagnostics{display:none}
         if(x==null || !valid(r)){last=null;continue;}
         const a=px(x),b=py(chartValue(r));
         if(r.count){
+          last=null;
           const width=Math.max(1,px(r.end)-a);
           ctx.globalAlpha=.24;ctx.fillRect(a,py(r.high),width,Math.max(2,py(r.low)-py(r.high)));ctx.globalAlpha=1;
           ctx.fillRect(a,b,width,2);
@@ -279,18 +275,11 @@ body.compact h1,body.compact #summary,body.compact #diagnostics{display:none}
 
   async function loadSamples(older=false){
     const token=++revision,previous=pages,next=new Map(),limit=Number(el('limit').value);
-    pages=new Map();reportRows=[];chartData();
+    pages=new Map();chartData();
     el('summary').textContent='';el('older').disabled=true;
     if(!selected.size)return;
     el('message').textContent='Loading…';
     try{
-      if(rangeMode()){
-        const res=await fetch('/api/telemetry/sql',{method:'POST',body:new URLSearchParams({sql:rangeReport})});
-        if(!res.ok)throw Error('HTTP '+res.status);
-        const data=await res.json();if(token!==revision)return;
-        reportRows=data.rows;
-        el('summary').textContent='Latest 32 stored buckets across series. Statistics include whole buckets overlapping the time window.';
-      }else{
         for(const d of selected){
           const prior=previous.get(d);
           if(older && (!prior || prior.samples.length<limit))continue;
@@ -298,14 +287,13 @@ body.compact h1,body.compact #summary,body.compact #diagnostics{display:none}
           if(older)query.set('before_id',prior.oldest_id);
           const res=await fetch('/api/telemetry/samples?'+query,{cache:'no-store'});
           const data=await res.json();if(token!==revision)return;
-          if(!res.ok || data.store_result!=='ok')throw Error(data.message||data.store_result||res.status);
+          if(!res.ok || data.store_result!=='ok')throw Error(data.message||data.diagnostics?.last_message||data.store_result||res.status);
           next.set(d,data);
           renderDiagnostics(data.diagnostics);
           const st=data.storage;
           el('summary').textContent=st.observation_count+' raw observations stored · database '+st.data_bytes+' bytes · filesystem '+st.filesystem_used_bytes+' / '+st.filesystem_total_bytes+' bytes';
         }
         pages=next;el('older').disabled=![...pages.values()].some(p=>p.samples.length===limit);
-      }
       chartData();
     }catch(e){if(token===revision)el('message').textContent='Unable to load telemetry: '+e.message;}
   }
@@ -327,8 +315,8 @@ body.compact h1,body.compact #summary,body.compact #diagnostics{display:none}
   async function loadSeries(){
     const res=await fetch('/api/telemetry/series',{cache:'no-store'}),data=await res.json();
     if(!res.ok)throw Error(data.message||res.status);
-    descriptors=data.series||[];rangeReport=data.range_report;
-    if(rangeReport)el('mode').add(new Option('Compacted ranges','ranges'));
+    el('events-link').hidden=!data.sql_reports;
+    descriptors=data.series||[];
     for(const sql of data.sql_reports||[])el('sql').add(new Option(sql,sql));
     el('sql-panel').hidden=!el('sql').length;
     const requested=params.get('series');
@@ -354,7 +342,6 @@ body.compact h1,body.compact #summary,body.compact #diagnostics{display:none}
   });
   el('refresh').onclick=()=>descriptors.length?loadSamples():loadSeries().catch(e=>{el('message').textContent=e.message;});
   el('newest').onclick=()=>loadSamples();el('older').onclick=()=>loadSamples(true);
-  el('mode').onchange=()=>{el('limit').disabled=rangeMode();loadSamples();};
   el('limit').onchange=()=>loadSamples();
   window.addEventListener('resize', drawChart);
   loadSeries().catch(error => { el('message').textContent = 'Unable to load series: ' + error.message; });

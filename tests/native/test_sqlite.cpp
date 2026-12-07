@@ -63,16 +63,49 @@ static void testRanges() {
         sqlite3_finalize(stmt);
         return result;
     };
-    assert(scalar("SELECT n=2 AND low=-3 AND high=5 AND total/n=1 FROM ranges")==1);
+    assert(scalar("SELECT count(*) FROM history")==0);
     assert(scalar("SELECT precision=1 AND visible=1 AND range_seconds=60 FROM series")==1);
     at.utcValid=true;
-    for(int i=1;i<=2110;++i){
+    const int sampleCount=2600;
+    for(int i=1;i<=sampleCount;++i){
         at.utcMillis=60000LL*i;
         assert(store.append(at,samples,1));
     }
-    assert(scalar("SELECT count(*) FROM ranges")==128);
-    assert(scalar("SELECT min(start_ms)/60000 FROM ranges")==2110-127);
+    assert(scalar("SELECT count(*) FROM history WHERE level=1")<=96);
+    assert(scalar("SELECT count(*) FROM history WHERE level=2")>0);
+    assert(scalar("SELECT count(*) FROM samples") + scalar("SELECT sum(n) FROM history")==sampleCount+3);
+    assert(scalar("SELECT sum(n) FROM history WHERE low=-3 AND high=9")==14);
+    std::vector<StoredSample> rows;
+    uint64_t before=0,total=0;
+    do {
+        rows.clear();
+        assert(store.visitSamples({1,73,before},collect,&rows)==StoreResult::Ok);
+        for(const auto& r:rows){
+            assert(!before || r.recordId<before);
+            before=r.recordId;
+            total+=r.represented?r.represented:1;
+            if(r.represented && r.minimum==-3) assert(r.floatingValue==66.0/14);
+        }
+    }while(rows.size()==73);
+    assert(total==sampleCount+3);
+    for(int i=sampleCount+1;i<=4600;++i){
+        at.utcMillis=60000LL*i;
+        assert(store.append(at,samples,1));
+    }
+    assert(scalar("SELECT count(*) FROM history WHERE level=2")==64);
+    assert(scalar("SELECT min(first_ms)>500 FROM history WHERE level=2")==1);
+    store.close();
+    store.logEvent("app.controller","Compressor started");
+    assert(store.pendingCount()>=1 && store.open(path));
+    assert(scalar("SELECT count(*) FROM events WHERE source='app.controller'")==1);
+    for(int i=0;i<80;++i){store.logEvent("test","rotate");store.flushEvents();}
+    assert(scalar("SELECT count(*) FROM events")==64);
     assert(store.stats().observationCount<=2048 && store.stats().dataBytes<=262144);
+    assert(sqlite3_exec(db,"ALTER TABLE series RENAME TO broken_series",nullptr,nullptr,nullptr)==SQLITE_OK);
+    assert(store.visitSeries([](void*,const SeriesDescriptor&){return true;},nullptr)==StoreResult::IoError);
+    assert(std::string(store.lastError()).find("no such table")!=std::string::npos);
+    store.flushEvents();
+    assert(scalar("SELECT count(*) FROM events WHERE message LIKE '%no such table%'")==1);
     sqlite3_close(db);
     store.close();
     std::remove(path);
@@ -140,7 +173,7 @@ int main() {
     store.close();
     sqlite3* db = nullptr;
     assert(sqlite3_open(path,&db) == SQLITE_OK);
-    assert(sqlite3_exec(db,"PRAGMA user_version=3",nullptr,nullptr,nullptr) == SQLITE_OK);
+    assert(sqlite3_exec(db,"PRAGMA user_version=4",nullptr,nullptr,nullptr) == SQLITE_OK);
     sqlite3_close(db);
     assert(!store.open(path));
     std::remove(path);

@@ -49,6 +49,9 @@ struct StoredSample {
     uint64_t sequence = 0;
     bool hasValue = true;
     bool hasSequence = false;
+    uint64_t represented = 0; // Zero denotes an original typed observation.
+    int64_t endUtcMillis = 0;
+    double minimum = 0, maximum = 0;
 };
 
 struct StorageStats {
