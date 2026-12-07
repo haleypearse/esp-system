@@ -39,10 +39,12 @@ public:
     const char* lastError() const { return diagnostics_.lastMessage; }
 
 private:
+    bool appendOnce(const Timestamp&, const StoredSample*, size_t count, bool compact, int& failure);
     bool error(const char* operation) const;
     mutable Event pending_[8]{};
     mutable unsigned head_ = 0, pendingCount_ = 0;
     StoreResult readError(const char* operation) const;
+    int maintenancePages_ = 54;
     bool corrupt_ = false;
     sqlite3* db_ = nullptr;
     mutable StoreDiagnostics diagnostics_{};

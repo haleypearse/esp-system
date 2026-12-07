@@ -190,8 +190,10 @@ void System::serviceTelemetry() {
     samples[1].valueType = health[1].valueType;
     samples[1].hasValue = WiFi.status() == WL_CONNECTED;
     if (samples[1].hasValue) samples[1].signedValue = WiFi.RSSI();
-    if (!_sqlite.append(telemetryTimestamp(), samples, 2))
+    if (!_sqlite.append(telemetryTimestamp(), samples, 2)) {
         Serial.printf("[Telemetry] %s\n", _sqlite.lastError());
+        if (!_sqlite.ready()) _nextTelemetryAttempt = now + 60000;
+    }
 }
 #endif
 

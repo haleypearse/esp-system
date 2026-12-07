@@ -111,8 +111,54 @@ static void testRanges() {
     std::remove(path);
 }
 
+// One page of headroom is insufficient for 128 disjoint new summary buckets.
+static void testFullDatabase() {
+    char path[] = "/tmp/esp-system-full-XXXXXX";
+    ::close(mkstemp(path));
+    SqliteStore store;
+    assert(store.open(path));
+    SeriesDescriptor series{1,"temp","Temperature","C",ValueType::Float64,SeriesKind::Gauge,
+                            AggregationKind::NumericStatistics,false,1,true,60};
+    assert(store.registerSeries(&series,1));
+    sqlite3* db = nullptr;
+    assert(sqlite3_open(path,&db)==SQLITE_OK);
+    assert(sqlite3_exec(db,
+        "PRAGMA max_page_count=64;"
+        "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<256) "
+        "INSERT INTO samples(series_id,utc_ms,monotonic_ms,boot_id,value,quality) "
+        "SELECT 1,i*60000,i,1,20.5,0 FROM seq;"
+        "CREATE TABLE filler(value);",nullptr,nullptr,nullptr)==SQLITE_OK);
+    int rc;
+    do {
+        rc = sqlite3_exec(db,"INSERT INTO filler VALUES(zeroblob(3500))",nullptr,nullptr,nullptr);
+    } while (rc == SQLITE_OK);
+    assert(rc==SQLITE_FULL);
+    sqlite3_close(db);
+    StoredSample sample;
+    sample.seriesId=1;
+    sample.floatingValue=22;
+    Timestamp at{1800000000000,1000,1,true};
+    assert(store.append(at,&sample,1));
+    assert(store.open(path));
+    std::string watermark;
+    assert(store.report(SqliteStore::reports[2],firstValue,&watermark)==StoreResult::Ok);
+    assert(std::stoll(watermark)>=128);
+    std::vector<StoredSample> rows;
+    assert(store.visitSamples({1,1,0},collect,&rows)==StoreResult::Ok);
+    assert(rows.size()==1 && rows[0].recordId==257);
+    assert(sqlite3_open(path,&db)==SQLITE_OK);
+    sqlite3_stmt* check=nullptr;
+    assert(sqlite3_prepare_v2(db,"SELECT count(*) FROM events WHERE source='telemetry.retention'",-1,&check,nullptr)==SQLITE_OK);
+    assert(sqlite3_step(check)==SQLITE_ROW && sqlite3_column_int(check,0)==1);
+    sqlite3_finalize(check);
+    sqlite3_close(db);
+    store.close();
+    std::remove(path);
+}
+
 int main() {
     testRanges();
+    testFullDatabase();
     char path[] = "/tmp/esp-system-telemetry-XXXXXX";
     int fd = mkstemp(path);
     assert(fd >= 0);
