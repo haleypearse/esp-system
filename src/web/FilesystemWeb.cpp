@@ -1,6 +1,7 @@
 #include "SystemWeb.h"
 #ifdef ESP_SYSTEM_SQLITE
 #include "../telemetry/SqliteStore.h"
+#endif
 #include "FilesystemPage.h"
 #include <LittleFS.h>
 
@@ -202,9 +203,12 @@ void SystemWeb::setupFilesystemRoutes() {
             return;
         }
         if (!originAllowed()) return;
+#ifdef ESP_SYSTEM_SQLITE
         if (_sqlite) _sqlite->close();
+#endif
         LittleFS.end();
         const bool ok = LittleFS.format() && LittleFS.begin(false, "/littlefs", 10, "filesystem");
+        logEvent("filesystem.format", ok ? "LittleFS formatted and remounted" : "LittleFS format or remount failed");
         if (_filesystemChanged) _filesystemChanged(ok);
         if (ok) Serial.println("[Filesystem] LittleFS was formatted and remounted; previous contents were erased.");
         sendJson(String("{\"ok\":") + (ok ? "true" : "false") +
@@ -214,4 +218,3 @@ void SystemWeb::setupFilesystemRoutes() {
 
 }
 }
-#endif
