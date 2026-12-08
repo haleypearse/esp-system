@@ -652,14 +652,15 @@ void SystemWeb::handleTelemetrySamples()
 void SystemWeb::handleEvents() {
     if (!authenticateUpdate()) return;
     if (!_sqlite) { _server->send(503,"application/json","{}"); return; }
-    _sqlite->flushEvents();
+    const bool preview = _server->arg("recent") == "1";
     _server->setContentLength(CONTENT_LENGTH_UNKNOWN);
     _server->sendHeader("Cache-Control","no-store");
     _server->send(200,"application/json","");
     _server->sendContent("{\"events\":[");
-    struct Stream { WebServer* server; bool first; } stream{_server.get(),true};
+    struct Stream { WebServer* server; bool first; unsigned remaining; } stream{_server.get(),true,preview ? 5u : 40u};
     auto emit = [](void* ctx,int n,const char* const* names,const char* const* values) {
         auto& out=*static_cast<Stream*>(ctx);
+        if (!out.remaining) return false;
         String row=out.first?"{":",{";
         out.first=false;
         for (int i=0;i<n;++i) {
@@ -667,16 +668,17 @@ void SystemWeb::handleEvents() {
             appendJsonString(row,names[i]);row+=':';
             appendJsonString(row,values[i] ? values[i] : "");
         }
-        row+='}';out.server->sendContent(row);return true;
+        row+='}';out.server->sendContent(row);return --out.remaining != 0;
     };
-    auto result=_sqlite->report(Telemetry::SqliteStore::reports[4],emit,&stream);
-    for (unsigned i=0;i<_sqlite->pendingCount();++i) {
-        const auto& event=_sqlite->pendingEvent(i);
+    for (unsigned i=_sqlite->pendingCount();i && stream.remaining;--i) {
+        const auto& event=_sqlite->pendingEvent(i-1);
         String stamp=String(static_cast<long long>(event.epoch));
         const char* keys[]={"epoch","source","message","storage"};
         const char* values[]={stamp.c_str(),event.source,event.message,"RAM"};
         emit(&stream,4,keys,values);
     }
+    auto result=stream.remaining ? _sqlite->report(Telemetry::SqliteStore::reports[4],emit,&stream)
+                                 : _sqlite->diagnostics().lastResult;
     String end="],\"store_result\":";
     appendJsonString(end,storeResultName(result));end+=",\"last_diagnostic\":";
     appendJsonString(end,_sqlite->lastError());end+='}';
@@ -848,7 +850,26 @@ String SystemWeb::htmlPage() const
     html += "<p>Firmware <b>" + htmlEscape(_firmware.version) + "</b><br>Hardware <code>" + htmlEscape(_firmware.hardware) + "</code><br>IP <code>" + htmlEscape(_wifi.address().toString()) + "</code></p>";
     html += "<p><a href='/api/system'>System JSON</a></p>";
 #ifdef ESP_SYSTEM_SQLITE
-    html += "<p><a href='/api/system/events'>System events</a></p>";
+    html += R"HTML(<details id="recentEvents"><summary>Recent system events</summary>
+<ol></ol><a href="/api/system/events">Full event report</a></details>
+<script>
+document.getElementById('recentEvents').addEventListener('toggle',async function(){
+    if (!this.open) return;
+    const list=this.querySelector('ol');
+    try {
+        const response=await fetch('/api/system/events?recent=1',{cache:'no-store'});
+        if (!response.ok) throw new Error('Event request failed (HTTP '+response.status+')');
+        const data=await response.json();
+        list.replaceChildren();
+        for (const event of data.events) {
+            const item=document.createElement('li');
+            item.textContent=event.source+' — '+event.message+(event.storage==='RAM'?' (RAM)':'');
+            list.appendChild(item);
+        }
+        if (!data.events.length) list.textContent=data.last_diagnostic || 'No events recorded.';
+    } catch (error) { list.textContent=error.message; }
+});
+</script>)HTML";
     html += "<p><a href='/filesystem'>Filesystem</a></p>";
 #endif
     html += "<p><a href='/telemetry'>Telemetry and data</a></p>";

@@ -143,6 +143,16 @@ bool SqliteStore::open(const char* path) {
                     "CREATE TRIGGER rotate_events AFTER INSERT ON events BEGIN "
                     "DELETE FROM events WHERE id<=NEW.id-64;END;PRAGMA user_version=3;COMMIT;";
                 if (version == 3 || sqlite3_exec(db_,history,nullptr,nullptr,nullptr)==SQLITE_OK) {
+#ifdef ARDUINO
+                    // Size the live data budget against the actual shared partition.
+                    // Leave roughly half for the rollback journal and LittleFS writes.
+                    const int64_t available = int64_t(LittleFS.totalBytes()) - LittleFS.usedBytes();
+                    const int64_t pages = scalar(db_, "PRAGMA page_count");
+                    if (available >= 0 && pages >= 0) {
+                        const int64_t budget = (available / 4096 + pages) / 2;
+                        maintenancePages_ = budget < 54 ? static_cast<int>(budget) : 54;
+                    }
+#endif
                     logEvent("telemetry.open","Telemetry database opened");
                     flushEvents();
                     return true;
@@ -196,6 +206,14 @@ bool SqliteStore::registerSeries(const SeriesDescriptor* series, size_t count) {
     return false;
 }
 
+// Also retire partial batches when a nearly full database has fewer than 128 rows.
+static bool markOldest(sqlite3* db) {
+    return sqlite3_exec(db,
+        "UPDATE retention SET pruned_through=coalesce("
+        "(SELECT max(id) FROM (SELECT id FROM samples ORDER BY id LIMIT 128)),pruned_through)",
+        nullptr,nullptr,nullptr)==SQLITE_OK;
+}
+
 // Each compacted row owns a disjoint set of retired samples. The newest
 // constituent ID is its paging cursor. Boot and quality boundaries stay intact.
 static bool retireOldest(sqlite3* db) {
@@ -222,8 +240,7 @@ static bool retireOldest(sqlite3* db) {
         sqlite3_free(sql);
         return rc == SQLITE_OK;
     };
-    return sqlite3_exec(db,"UPDATE retention SET pruned_through=(SELECT id FROM samples ORDER BY id LIMIT 1 OFFSET 127)",nullptr,nullptr,nullptr)==SQLITE_OK &&
-        merge(fine) && merge(coarse) &&
+    return markOldest(db) && merge(fine) && merge(coarse) &&
         sqlite3_exec(db,"DELETE FROM history WHERE level=1 AND id IN (SELECT id FROM history WHERE level=1 ORDER BY id DESC LIMIT -1 OFFSET 96);"
                        "DELETE FROM history WHERE level=2 AND id IN (SELECT id FROM history WHERE level=2 ORDER BY id DESC LIMIT -1 OFFSET 64);"
                        "DELETE FROM samples WHERE id<=(SELECT pruned_through FROM retention);",nullptr,nullptr,nullptr)==SQLITE_OK;
@@ -231,7 +248,32 @@ static bool retireOldest(sqlite3* db) {
 
 bool SqliteStore::append(const Timestamp& at, const StoredSample* samples, size_t count) {
     if (!ready() || !samples || !count || count > 32 || at.monotonicMillis > INT64_MAX) return false;
-    if (sqlite3_exec(db_, "BEGIN", nullptr,nullptr,nullptr) != SQLITE_OK) return error("begin snapshot");
+    int failure = SQLITE_OK;
+    if (appendOnce(at,samples,count,true,failure)) return true;
+    if (failure == SQLITE_FULL) {
+        // A failed summary insert must not undo emergency eviction.
+        if (sqlite3_exec(db_, "BEGIN", nullptr,nullptr,nullptr)==SQLITE_OK &&
+            markOldest(db_) &&
+            sqlite3_exec(db_, "DELETE FROM samples WHERE id<=(SELECT pruned_through FROM retention);"
+                              "COMMIT", nullptr,nullptr,nullptr)==SQLITE_OK) {
+            logEvent("telemetry.retention","Capacity reached; retrying after raw sample eviction");
+            if (appendOnce(at,samples,count,false,failure)) return true;
+        } else {
+            error("discard oldest samples");
+            if (!sqlite3_get_autocommit(db_)) sqlite3_exec(db_, "ROLLBACK", nullptr,nullptr,nullptr);
+        }
+    }
+    // Reopening through the system loop clears sticky pager errors and lets
+    // SQLite recover any hot journal before series registration and new writes.
+    if (failure == SQLITE_FULL || failure == SQLITE_IOERR) close();
+    return false;
+}
+
+bool SqliteStore::appendOnce(const Timestamp& at, const StoredSample* samples, size_t count, bool compact, int& failure) {
+    if (sqlite3_exec(db_, "BEGIN", nullptr,nullptr,nullptr) != SQLITE_OK) {
+        failure = sqlite3_errcode(db_) & 0xff;
+        return error("begin snapshot");
+    }
 
     // Delete in batches and reuse freed pages. The high-water cursor survives
     // restarts so readers can detect history lost to local retention.
@@ -241,7 +283,7 @@ bool SqliteStore::append(const Timestamp& at, const StoredSample* samples, size_
     const int64_t pages = scalar(db_, "PRAGMA page_count");
     const int64_t freePages = scalar(db_, "PRAGMA freelist_count");
     ok = ok && pages >= 0 && freePages >= 0;
-    if (ok && rows >= 128 && (rows + static_cast<int64_t>(count) > 2048 || pages-freePages >= 54)) {
+    if (ok && compact && rows > 0 && (rows + static_cast<int64_t>(count) > 2048 || pages-freePages >= maintenancePages_)) {
         ok = retireOldest(db_);
     }
     Statement insert;
@@ -277,8 +319,9 @@ bool SqliteStore::append(const Timestamp& at, const StoredSample* samples, size_
         flushEvents();
         return true;
     }
+    failure = sqlite3_errcode(db_) & 0xff;
     error("append telemetry snapshot");
-    sqlite3_exec(db_, "ROLLBACK", nullptr,nullptr,nullptr);
+    if (!sqlite3_get_autocommit(db_)) sqlite3_exec(db_, "ROLLBACK", nullptr,nullptr,nullptr);
     return false;
 }
 
