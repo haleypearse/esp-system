@@ -61,27 +61,18 @@ void SqliteStore::close() {
     db_ = nullptr;
 }
 
-void SqliteStore::logEvent(const char* source, const char* message) const {
-    if (pendingCount_ == 8) { head_ = (head_+1)%8; --pendingCount_; }
-    Event& e = pending_[(head_+pendingCount_++)%8];
-    e.epoch = time(nullptr);
-    snprintf(e.source,sizeof(e.source),"%s",source);
-    snprintf(e.message,sizeof(e.message),"%s",message);
-}
-
 void SqliteStore::flushEvents() const {
-    if (!db_ || !pendingCount_ || !sqlite3_get_autocommit(db_)) return;
+    if (!db_ || !pendingCount() || !sqlite3_get_autocommit(db_)) return;
     Statement insert;
     if (!insert.prepare(db_, "INSERT INTO events(epoch,source,message) VALUES(?,?,?)")) return;
-    while (pendingCount_) {
-        const auto& e = pending_[head_];
+    while (pendingCount()) {
+        const auto& e = pendingEvent(0);
         sqlite3_bind_int64(insert.stmt,1,e.epoch);
         sqlite3_bind_text(insert.stmt,2,e.source,-1,SQLITE_TRANSIENT);
         sqlite3_bind_text(insert.stmt,3,e.message,-1,SQLITE_TRANSIENT);
         if (sqlite3_step(insert.stmt) != SQLITE_DONE) return;
         sqlite3_reset(insert.stmt);
-        head_=(head_+1)%8;
-        --pendingCount_;
+        popEvent();
     }
 }
 

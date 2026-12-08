@@ -369,6 +369,7 @@ void SystemWeb::begin(const FirmwareInfo& firmware,
     setupRoutes();
     _server->begin();
     _enabled = true;
+    logEvent("system.start", "Management server started");
 }
 
 void SystemWeb::loop()
@@ -426,9 +427,12 @@ void SystemWeb::setupRoutes()
     _server->on("/update", HTTP_GET, [this]() { handleUpdatePage(); });
     _server->on("/telemetry", HTTP_GET, [this]() { handleTelemetryPage(); });
     _server->on("/api/system", HTTP_GET, [this]() { handleStatus(); });
-#ifdef ESP_SYSTEM_SQLITE
-    setupFilesystemRoutes();
+#ifndef ESP_SYSTEM_SQLITE
+    if (_filesystemChanged)
+#endif
+        setupFilesystemRoutes();
     _server->on("/api/system/events", HTTP_GET, [this]() { handleEvents(); });
+#ifdef ESP_SYSTEM_SQLITE
     _server->on("/api/telemetry/sql", HTTP_POST, [this]() { handleTelemetrySql(); });
 #endif
     _server->on("/api/telemetry/series", HTTP_GET, [this]() { handleTelemetrySeries(); });
@@ -648,10 +652,22 @@ void SystemWeb::handleTelemetrySamples()
     _server->sendContent("");
 }
 
+void SystemWeb::logEvent(const char* source, const char* message) {
 #ifdef ESP_SYSTEM_SQLITE
+    if (_sqlite) _sqlite->logEvent(source, message);
+#else
+    _ramEvents.logEvent(source, message);
+#endif
+}
+
 void SystemWeb::handleEvents() {
     if (!authenticateUpdate()) return;
+#ifdef ESP_SYSTEM_SQLITE
     if (!_sqlite) { _server->send(503,"application/json","{}"); return; }
+    const Telemetry::EventQueue& queue = *_sqlite;
+#else
+    const auto& queue = _ramEvents;
+#endif
     const bool preview = _server->arg("recent") == "1";
     _server->setContentLength(CONTENT_LENGTH_UNKNOWN);
     _server->sendHeader("Cache-Control","no-store");
@@ -670,21 +686,28 @@ void SystemWeb::handleEvents() {
         }
         row+='}';out.server->sendContent(row);return --out.remaining != 0;
     };
-    for (unsigned i=_sqlite->pendingCount();i && stream.remaining;--i) {
-        const auto& event=_sqlite->pendingEvent(i-1);
+    for (unsigned i=queue.pendingCount();i && stream.remaining;--i) {
+        const auto& event=queue.pendingEvent(i-1);
         String stamp=String(static_cast<long long>(event.epoch));
         const char* keys[]={"epoch","source","message","storage"};
         const char* values[]={stamp.c_str(),event.source,event.message,"RAM"};
         emit(&stream,4,keys,values);
     }
+#ifdef ESP_SYSTEM_SQLITE
     auto result=stream.remaining ? _sqlite->report(Telemetry::SqliteStore::reports[4],emit,&stream)
                                  : _sqlite->diagnostics().lastResult;
+    const char* diagnostic = _sqlite->lastError();
+#else
+    const auto result = Telemetry::StoreResult::Ok;
+    const char* diagnostic = "";
+#endif
     String end="],\"store_result\":";
     appendJsonString(end,storeResultName(result));end+=",\"last_diagnostic\":";
-    appendJsonString(end,_sqlite->lastError());end+='}';
+    appendJsonString(end,diagnostic);end+='}';
     _server->sendContent(end);_server->sendContent("");
 }
 
+#ifdef ESP_SYSTEM_SQLITE
 void SystemWeb::handleTelemetrySql() {
     if (!originAllowed() || !authenticateUpdate()) return;
     if (!_sqlite || _sqlite != _telemetryStore || !_sqlite->ready()) {
@@ -771,11 +794,68 @@ void SystemWeb::handleUpdatePage()
         body += "<form method='POST' action='/api/update/install'><button>Install remote update</button></form>";
     }
     body += "<h3>Local firmware upload</h3>";
-    body += "<form method='POST' enctype='multipart/form-data' action='/api/update/upload'>";
-    body += "<input type='file' name='firmware' accept='.bin,application/octet-stream' required><br><button type='submit'>Upload firmware</button></form>";
-    body += "<h3>Status</h3><pre>" + htmlEscape(st.message) + "</pre>";
-    body += "</body></html>";
-    _server->send(200, "text/html; charset=utf-8", body);
+    _server->setContentLength(CONTENT_LENGTH_UNKNOWN);
+    _server->send(200, "text/html; charset=utf-8", "");
+    _server->sendContent(body);
+    _server->sendContent_P(R"HTML(
+<form id="uploadForm">
+  <div id="dropZone" style="padding:1em;border:2px dashed #888;border-radius:6px">
+    <label for="firmware">Choose or drop an application .bin file</label><br>
+    <input id="firmware" type="file" accept=".bin,application/octet-stream">
+  </div>
+  <p id="selection"></p><button id="uploadButton" type="submit" disabled>Upload firmware</button>
+</form>
+<h3>Status</h3><pre id="uploadStatus" role="status">)HTML");
+    _server->sendContent(htmlEscape(st.message));
+    _server->sendContent_P(R"HTML(</pre><a href="/">System page</a>
+<script>
+const form=document.getElementById('uploadForm'), input=document.getElementById('firmware');
+const zone=document.getElementById('dropZone'), button=document.getElementById('uploadButton');
+const selection=document.getElementById('selection'), statusBox=document.getElementById('uploadStatus');
+let file=null, busy=false;
+function selectFile(files) {
+    file=files.length===1 && files[0].name.endsWith('.bin') && files[0].size>0 ? files[0] : null;
+    selection.textContent=file ? file.name+' ('+file.size+' bytes)' : 'Choose one non-empty .bin file.';
+    button.disabled=!file;
+}
+input.addEventListener('change',()=>selectFile(input.files));
+window.addEventListener('dragover',e=>e.preventDefault());
+window.addEventListener('drop',e=>e.preventDefault());
+zone.addEventListener('dragover',e=>{e.preventDefault();zone.style.borderColor='#1876aa';});
+zone.addEventListener('dragleave',()=>zone.style.borderColor='');
+zone.addEventListener('drop',e=>{
+    e.preventDefault();
+    zone.style.borderColor='';
+    if (busy) return;
+    input.value='';
+    selectFile(e.dataTransfer.files);
+});
+form.addEventListener('submit',e=>{
+    e.preventDefault();
+    if (busy || !file) return;
+    busy=true;
+    button.disabled=input.disabled=true;
+    const data=new FormData();
+    data.append('firmware',file,file.name);
+    const xhr=new XMLHttpRequest();
+    xhr.open('POST','/api/update/upload');
+    statusBox.textContent='Uploading '+file.name+'…';
+    xhr.upload.onprogress=e=>{
+        if (e.lengthComputable) statusBox.textContent=e.loaded===e.total
+            ? 'Transfer complete. Waiting for device confirmation…'
+            : 'Uploading '+Math.floor(100*e.loaded/e.total)+'%';
+    };
+    xhr.onload=()=>{
+        const ok=xhr.status>=200 && xhr.status<300;
+        statusBox.textContent=(ok?'':'HTTP '+xhr.status+' — ')+(xhr.responseText || xhr.statusText);
+        if (ok) { file=null;input.value='';selection.textContent=''; }
+    };
+    xhr.onerror=()=>{statusBox.textContent='Connection lost before confirmation. Check the firmware version on the system page.';};
+    xhr.onloadend=()=>{busy=false;input.disabled=false;button.disabled=!file;};
+    xhr.send(data);
+});
+</script></body></html>)HTML");
+    _server->sendContent("");
 }
 
 void SystemWeb::handleUpdateRequest()
@@ -783,6 +863,7 @@ void SystemWeb::handleUpdateRequest()
     // The multipart callback records the result. Do not infer success from the
     // OTA manager's previous state: that state may reflect an earlier update.
     if (!_uploadAuthorized) return;
+    logEvent("ota.upload", _uploadMessage.c_str());
     _server->send(_uploadSucceeded ? 200 : _uploadHttpStatus,
                   "text/plain; charset=utf-8", _uploadMessage);
     _uploadAuthorized = false;
@@ -849,8 +930,7 @@ String SystemWeb::htmlPage() const
     html += "<h1>" + htmlEscape(_firmware.product) + "</h1>";
     html += "<p>Firmware <b>" + htmlEscape(_firmware.version) + "</b><br>Hardware <code>" + htmlEscape(_firmware.hardware) + "</code><br>IP <code>" + htmlEscape(_wifi.address().toString()) + "</code></p>";
     html += "<p><a href='/api/system'>System JSON</a></p>";
-#ifdef ESP_SYSTEM_SQLITE
-    html += R"HTML(<details id="recentEvents"><summary>Recent system events</summary>
+    html += R"HTML(<details id="recentEvents"><summary>System event log</summary>
 <ol></ol><a href="/api/system/events">Full event report</a></details>
 <script>
 document.getElementById('recentEvents').addEventListener('toggle',async function(){
@@ -869,9 +949,12 @@ document.getElementById('recentEvents').addEventListener('toggle',async function
         if (!data.events.length) list.textContent=data.last_diagnostic || 'No events recorded.';
     } catch (error) { list.textContent=error.message; }
 });
+if (location.hash==='#recentEvents') document.getElementById('recentEvents').open=true;
 </script>)HTML";
-    html += "<p><a href='/filesystem'>Filesystem</a></p>";
+#ifndef ESP_SYSTEM_SQLITE
+    if (_filesystemChanged)
 #endif
+        html += "<p><a href='/filesystem'>Filesystem and reset</a></p>";
     html += "<p><a href='/telemetry'>Telemetry and data</a></p>";
     if (!_otaUsername.isEmpty() && !_otaPassword.isEmpty()) html += "<p><a href='/update'>Firmware update</a></p>";
     html += "</body></html>";

@@ -2,6 +2,7 @@
 
 #ifdef ESP_SYSTEM_SQLITE
 #include "TelemetryStore.h"
+#include "EventQueue.h"
 #include <cstddef>
 
 struct sqlite3;
@@ -9,7 +10,7 @@ struct sqlite3;
 namespace EspSystem { namespace Telemetry {
 
 // Single-owner store. The firmware loop serializes writes, reads and filesystem maintenance.
-class SqliteStore final : public Store {
+class SqliteStore final : public Store, public EventQueue {
 public:
     SqliteStore() = default;
     SqliteStore(const SqliteStore&) = delete;
@@ -19,12 +20,7 @@ public:
     void reportMountFailure();
     bool corrupt() const { return corrupt_; }
     void close();
-    // Queued events survive transient database failures during this boot.
-    void logEvent(const char* source, const char* message) const;
     void flushEvents() const;
-    struct Event { int64_t epoch; char source[24]; char message[112]; };
-    unsigned pendingCount() const { return pendingCount_; }
-    const Event& pendingEvent(unsigned i) const { return pending_[(head_+i)%8]; }
     bool ready() const { return db_ != nullptr; }
     bool registerSeries(const SeriesDescriptor* series, size_t count);
     bool append(const Timestamp& at, const StoredSample* samples, size_t count);
@@ -41,8 +37,6 @@ public:
 private:
     bool appendOnce(const Timestamp&, const StoredSample*, size_t count, bool compact, int& failure);
     bool error(const char* operation) const;
-    mutable Event pending_[8]{};
-    mutable unsigned head_ = 0, pendingCount_ = 0;
     StoreResult readError(const char* operation) const;
     int maintenancePages_ = 54;
     bool corrupt_ = false;

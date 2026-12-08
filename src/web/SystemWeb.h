@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <WebServer.h>
 #include <memory>
+#include "../telemetry/EventQueue.h"
 #include "../core/FirmwareInfo.h"
 
 namespace EspSystem {
@@ -28,8 +29,8 @@ public:
     void setTelemetryStore(Telemetry::Store* store,
                            bool requireAuthentication = true);
 
-#ifdef ESP_SYSTEM_SQLITE
     void setFilesystemChanged(void (*fn)(bool)) { _filesystemChanged = fn; }
+#ifdef ESP_SYSTEM_SQLITE
     void setSqliteStore(Telemetry::SqliteStore* store) { _sqlite = store; }
 #endif
     bool enabled() const { return _enabled; }
@@ -59,11 +60,14 @@ private:
     Telemetry::Store* _telemetryStore = nullptr;
 #ifdef ESP_SYSTEM_SQLITE
     Telemetry::SqliteStore* _sqlite = nullptr;
-    void handleEvents();
     void handleTelemetrySql();
+#else
+    Telemetry::EventQueue _ramEvents;
+#endif
+    void logEvent(const char* source, const char* message);
+    void handleEvents();
     void setupFilesystemRoutes();
     void (*_filesystemChanged)(bool) = nullptr;
-#endif
     bool _telemetryRequireAuthentication = true;
     FirmwareInfo _firmware;
     String _hostname;

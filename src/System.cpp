@@ -45,6 +45,9 @@ void System::begin(const SystemConfig& config)
         _remoteCheckPending = _config.checkForUpdateOnBoot;
     }
 
+#ifdef ESP_SYSTEM_SQLITE
+    _web.setSqliteStore(&_sqlite);
+#endif
     if (_config.enableManagement) {
         // A separate DNS-SD service advertises the management endpoint without
         // claiming that the application's ordinary HTTP server is on this port.
@@ -66,7 +69,6 @@ void System::begin(const SystemConfig& config)
         _bootId = esp_random();
         if (!_bootId) _bootId = 1;
         _web.setTelemetryStore(&_sqlite);
-        _web.setSqliteStore(&_sqlite);
         serviceTelemetry();
     }
 #endif
