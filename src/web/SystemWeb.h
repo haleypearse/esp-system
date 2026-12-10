@@ -63,6 +63,7 @@ private:
     void handleTelemetrySql();
 #else
     Telemetry::EventQueue _ramEvents;
+    bool _bootRecorded = false;
 #endif
     void logEvent(const char* source, const char* message);
     void handleEvents();
@@ -74,6 +75,8 @@ private:
     String _otaUsername;
     String _otaPassword;
     bool _enabled = false;
+    bool _lastConnected = false;
+    bool _clockReady = false;
     bool _uploadStarted = false;
     bool _uploadAuthorized = false;
     bool _uploadSucceeded = false;

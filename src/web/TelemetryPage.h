@@ -30,15 +30,11 @@ canvas{display:block;width:100%;height:310px}
 #diagnostics h2{font-size:1rem;font-weight:600;margin:0 0 5px}
 #diagnostic-status{font-weight:600}
 #diagnostic-metrics{opacity:.76;margin-top:4px;line-height:1.55}
-table{width:100%;border-collapse:collapse;margin-top:18px;font-size:.88rem}
-th,td{text-align:left;padding:6px 8px;border-bottom:1px solid #888;vertical-align:top}
-th{font-weight:600}
-td.numeric{text-align:right;font-variant-numeric:tabular-nums}
 code{font-family:ui-monospace,SFMono-Regular,monospace}
-.actions{display:flex;gap:8px;align-items:center}
+.actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 body.compact{margin:8px auto;padding:0 8px}
-body.compact h1,body.compact #summary,body.compact #diagnostics{display:none}
-@media(max-width:620px){body{margin:14px auto}.toolbar{align-items:stretch}.toolbar label{flex:1 1 140px}canvas{height:230px}table{font-size:.78rem}}
+body.compact h1,body.compact #summary,body.compact #diagnostics,body.compact #system-status,body.compact #exports,body.compact #save,body.compact #defaults{display:none}
+@media(max-width:620px){body{margin:14px auto}.toolbar{align-items:stretch}.toolbar label{flex:1 1 140px}canvas{height:230px}}
 #compare label,.plot-tools,.plot-tools label{display:inline-flex;align-items:center;gap:.4em;flex-direction:row}
 #compare label{margin-right:1em}.plot-tools{margin:.5em 0;flex-wrap:wrap}#point{min-height:1.5em}
 #series{display:flex;flex-wrap:wrap;gap:6px;width:100%}#series button[aria-pressed=true]{background:var(--trace);color:white}#exports a{margin-right:8px}
@@ -55,8 +51,8 @@ body.compact h1,body.compact #summary,body.compact #diagnostics{display:none}
 </details>
 <div class="toolbar">
   <div id="series" role="group" aria-label="Telemetry series"></div>
-  <label>Rows per page
-    <select id="limit" aria-label="Rows per page">
+  <label>Batch size
+    <select id="limit" aria-label="Batch size">
       <option value="100">100</option>
       <option value="250" selected>250</option>
       <option value="500">500</option>
@@ -65,7 +61,8 @@ body.compact h1,body.compact #summary,body.compact #diagnostics{display:none}
   <div class="actions">
     <button id="refresh" type="button">Refresh</button>
     <button id="newest" type="button">Newest</button>
-    <button id="older" type="button" disabled>Older</button>
+    <button id="older" type="button" disabled>Load older</button>
+    <button id="save">Save defaults here</button><button id="defaults">Use firmware defaults</button>
     <span id="exports"></span>
   </div>
 </div>
@@ -85,21 +82,25 @@ body.compact h1,body.compact #summary,body.compact #diagnostics{display:none}
 <div class="plot-tools">
   <button id="zoom-in">+</button><button id="zoom-out">−</button><button id="reset-view">Reset view</button>
 </div>
-<small>Scroll to zoom time around the pointer. The vertical labels follow the last active series you selected. Hover or tap a point to inspect it.</small>
+<small>Shading shows min–max around the mean. Zoom in for raw detail where available. Zoom out at the edge to load older data. The vertical labels follow the last active series you selected. Hover or tap a point to inspect it.</small>
 <div id="point" role="status"></div>
 <details><summary>Statistics for visible horizontal range</summary><div id="stats"></div></details>
 <p id="events-link"><a href="/api/system/events" target="_blank" rel="noopener">System event log</a></p>
 <div id="message" role="status"></div>
-<table>
-  <thead><tr><th>Series</th><th>Time</th><th>Value</th><th>Quality</th><th>Record / count</th></tr></thead>
-  <tbody id="rows"></tbody>
-</table>
+<details><summary>Query recorded data</summary>
+<form id="query" class="toolbar">
+<label>Series<select id="query-series"></select></label>
+<label>Before record ID<input id="before" inputmode="numeric" pattern="[1-9][0-9]*"></label>
+<label>Records<input id="size" type="number" min="1" max="500" required value="20"></label>
+<button>Query</button><a id="query-link" target="_blank" rel="noopener"></a>
+</form><pre id="result" style="overflow:auto;max-height:24em"></pre></details>
 <script>
 (() => {
   const el = id => document.getElementById(id);
   const params = new URLSearchParams(location.search);
   let descriptors = [];
-  let revision = 0, pages = new Map();
+  const pages = new Map(), preference = 'esp.telemetry.defaults';
+  let revision=0, pending, loading=false, backend='', automatic=true;
   const selected = new Set();
   const color = d => 'hsl('+((descriptors.indexOf(d)*137+197)%360)+' 66% 32%)';
   const number = (n,d) => d.precision >= 0 ? Number(n).toFixed(d.precision) : String(Number(Number(n).toPrecision(6)));
@@ -146,7 +147,8 @@ body.compact h1,body.compact #summary,body.compact #diagnostics{display:none}
   let view, bounds, hits=[], plot, boot, axis, traces=[];
   function domain(values,pad){
     if (!values.length) return [0,1];
-    const lo=Math.min(...values), hi=Math.max(...values);
+    let lo=Infinity, hi=-Infinity;
+    for(const value of values){lo=Math.min(lo,value);hi=Math.max(hi,value);}
     const margin=lo===hi ? pad : (hi-lo)*0.035;
     return [lo-margin,hi+margin];
   }
@@ -157,26 +159,44 @@ body.compact h1,body.compact #summary,body.compact #diagnostics{display:none}
     const all=traces.flatMap(t=>t.rows);
     boot=all.some(r=>r.utc_ms!=null) ? null : all.at(-1)?.boot_id;
     const xs=all.filter(r=>xOf(r)!=null).flatMap(r=>[xOf(r),r.end ?? xOf(r)]);
-    bounds=domain(xs,1000);view=bounds.slice();
+    bounds=domain(xs,1000);if(automatic || !view)view=bounds.slice();
     const omitted=all.filter(r=>xOf(r)==null).length;
     el('message').textContent=!selected.size ? 'Select a series.' : !xs.length ?
       'No samples in this page.' :
-      omitted ? omitted+' samples without a comparable timestamp are listed in the table.' : '';
+      omitted ? omitted+' samples without a comparable timestamp omitted from the plot.' : '';
     drawChart();
-    const body=el('rows');body.replaceChildren();
-    all.sort((a,b)=>(xOf(b)??0)-(xOf(a)??0));
-    const owners=new Map(traces.flatMap(t=>t.rows.map(r=>[r,t.d])));
-    for(const r of all){
-      const d=owners.get(r),tr=document.createElement('tr');
-      for(const v of [d.name,displayTime(r),reading(r,d),qualityText(r.quality_flags),r.count??r.id]){
-        const cell=document.createElement('td');cell.textContent=v;tr.append(cell);
+    const summaries=all.filter(r=>r.count);
+    const represented=summaries.reduce((n,r)=>n+r.count,0);
+    el('summary').textContent=backend+' · '+(all.length-summaries.length)+' raw readings loaded · '+
+      summaries.length+' stored summaries covering '+represented+' readings'+(loading?' · loading…':'');
+  }
+
+  // At low magnification, group adjacent raw gauge readings for display only.
+  function displayRows(rows,d){
+    if(!d.range_seconds || boot!=null || view[1]-view[0]<86400000)return rows;
+    const width=d.range_seconds*1000, groups=[];
+    let group;
+    for(const r of rows){
+      if(r.count || !valid(r) || r.utc_ms==null){
+        groups.push(r);group=null;continue;
       }
-      body.append(tr);
+      const bucket=Math.floor(r.utc_ms/width);
+      if(!group || group.bucket!==bucket || group.boot_id!==r.boot_id || group.quality_flags!==r.quality_flags){
+        const value=chartValue(r);
+        group={...r,bucket,value,end:r.utc_ms,displayOnly:true,count:1,low:value,high:value};
+        groups.push(group);
+      }else{
+        group.end=r.utc_ms;
+        group.low=Math.min(group.low,r.value);group.high=Math.max(group.high,r.value);
+        group.value+=(r.value-group.value)/++group.count;
+      }
     }
+    return groups;
   }
   function reading(r,d){
     if(!r.count) return valueText(r,d);
-    return number(r.low,d)+'–'+number(r.high,d)+' '+d.unit+' (mean '+number(r.value,d)+', n='+r.count+')';
+    if(d.value_type===3)return (r.displayOnly?'Display bucket':'Stored summary')+' · '+(100*r.value).toFixed(1)+'% sampled on (n='+r.count+')';
+    return (r.displayOnly?'Display bucket · ':'Stored summary · ')+number(r.low,d)+'–'+number(r.high,d)+' '+d.unit+' (mean '+number(r.value,d)+', n='+r.count+')';
   }
   function drawChart(){
     if(!view) return;
@@ -192,11 +212,12 @@ body.compact h1,body.compact #summary,body.compact #diagnostics{display:none}
       for(const r of rows) if(xOf(r)!=null && valid(r)) scales.get(d.unit).push(r.low??chartValue(r),r.high??chartValue(r));
     }
     for(const [unit,values] of scales) scales.set(unit,domain(values,1));
+    for(const {d} of traces)if(d.value_type===3)scales.set(d.unit,[0,1]);
     if(axis && scales.has(axis.unit)){
       const [lo,hi]=scales.get(axis.unit);
       ctx.fillStyle=color(axis);ctx.fillText(axis.unit||'Value',6,15);ctx.textAlign='right';
       for(let i=0;i<=4;i++){
-        const y=B-(B-T)*i/4;ctx.fillText(number(lo+(hi-lo)*i/4,axis),L-6,y+4);
+        const y=B-(B-T)*i/4;ctx.fillText(axis.value_type===3?i*25+'%':number(lo+(hi-lo)*i/4,axis),L-6,y+4);
         ctx.strokeStyle='#dae1e6';ctx.beginPath();ctx.moveTo(L,y);ctx.lineTo(R,y);ctx.stroke();
       }
     }
@@ -209,18 +230,26 @@ body.compact h1,body.compact #summary,body.compact #diagnostics{display:none}
       const [lo,hi]=scales.get(d.unit),py=y=>B-(y-lo)/(hi-lo)*(B-T);
       ctx.fillStyle=color(d);ctx.strokeStyle=color(d);ctx.lineWidth=2;
       let last=null,n=0,sum=0,min=Infinity,max=-Infinity;
-      for(const r of rows){
+      for(const r of displayRows(rows,d)){
         const x=xOf(r);
         if(x==null || !valid(r)){last=null;continue;}
         const a=px(x),b=py(chartValue(r));
         if(r.count){
-          last=null;
           const width=Math.max(1,px(r.end)-a);
           ctx.globalAlpha=.24;ctx.fillRect(a,py(r.high),width,Math.max(2,py(r.low)-py(r.high)));ctx.globalAlpha=1;
           ctx.fillRect(a,b,width,2);
+          if(last?.count && last.boot_id===r.boot_id && last.quality_flags===r.quality_flags &&
+             last.end<=x && x-last.end<=d.range_seconds*1000){
+            const left=px(last.end);
+            ctx.beginPath();ctx.moveTo(left,py(last.high));ctx.lineTo(a,py(r.high));
+            ctx.lineTo(a,py(r.low));ctx.lineTo(left,py(last.low));ctx.closePath();
+            ctx.globalAlpha=.24;ctx.fill();ctx.globalAlpha=1;
+            ctx.beginPath();ctx.moveTo(left,py(last.value));ctx.lineTo(a,b);ctx.stroke();
+          }
+          last=r;
         }else{
-          if(last && last.boot_id===r.boot_id && xOf(last)<=x){
-            ctx.beginPath();ctx.moveTo(px(xOf(last)),py(chartValue(last)));ctx.lineTo(a,b);ctx.stroke();
+          if(last && !last.count && last.boot_id===r.boot_id && xOf(last)<=x){
+            ctx.beginPath();ctx.moveTo(px(xOf(last)),py(chartValue(last)));if(d.kind===1)ctx.lineTo(a,py(chartValue(last)));ctx.lineTo(a,b);ctx.stroke();
           }
           ctx.fillRect(a-2,b-2,4,4);last=r;
         }
@@ -231,7 +260,7 @@ body.compact h1,body.compact #summary,body.compact #diagnostics{display:none}
         }
       }
       const entry=document.createElement('div');entry.style.color=color(d);
-      entry.textContent=d.name+' · '+n+' valid'+(n?' · min '+number(min,d)+' · mean '+number(sum/n,d)+' · max '+number(max,d)+' '+d.unit:'');
+      entry.textContent=d.name+' · '+n+' valid'+(n?' · min '+number(min,d)+' · mean '+(d.value_type===3?(100*sum/n).toFixed(1)+'% sampled on':number(sum/n,d))+' · max '+number(max,d)+' '+d.unit:'');
       el('stats').append(entry);
     }
     ctx.restore();
@@ -240,6 +269,10 @@ body.compact h1,body.compact #summary,body.compact #diagnostics{display:none}
     if(!view)return;
     const full=bounds[1]-bounds[0],old=view[1]-view[0],span=Math.min(full,Math.max(1,old*factor));
     const lo=Math.max(bounds[0],Math.min(bounds[1]-span,view[0]+anchor*(old-span)));
+    if(factor>1 && old>=full-1 && !loading && hasOlder()){
+      loadSamples(true);return;
+    }
+    automatic=span===full;
     view=[lo,lo+span];drawChart();
   }
   chart.addEventListener('wheel',e=>{
@@ -247,7 +280,7 @@ body.compact h1,body.compact #summary,body.compact #diagnostics{display:none}
     e.preventDefault();zoom(e.deltaY<0?.8:1.25,Math.max(0,Math.min(1,(e.offsetX-plot.L)/(plot.R-plot.L))));
   },{passive:false});
   el('zoom-in').onclick=()=>zoom(.8,.5);el('zoom-out').onclick=()=>zoom(1.25,.5);
-  el('reset-view').onclick=()=>{if(bounds){view=bounds.slice();drawChart();}};
+  el('reset-view').onclick=()=>{if(bounds){automatic=true;view=bounds.slice();drawChart();}};
   chart.onpointermove=chart.onpointerdown=e=>{
     let nearest,dist=18;
     for(const hit of hits){
@@ -273,29 +306,43 @@ body.compact h1,body.compact #summary,body.compact #diagnostics{display:none}
       ' (cumulative since boot)';
   }
 
-  async function loadSamples(older=false){
-    const token=++revision,previous=pages,next=new Map(),limit=Number(el('limit').value);
-    pages=new Map();chartData();
-    el('summary').textContent='';el('older').disabled=true;
-    if(!selected.size)return;
-    el('message').textContent='Loading…';
+  const hasOlder=()=>[...selected].some(d=>pages.get(d)?.more);
+  async function loadSamples(older=false,keep=false){
+    const token=++revision;
+    pending?.abort();
+    pending=new AbortController();
+    if(!older && !keep)pages.clear();
+    for(const d of pages.keys())if(!selected.has(d))pages.delete(d);
+    automatic=true;loading=true;el('older').disabled=true;
+    chartData();
+    const batch=Number(el('limit').value);
+    const targets=[...selected].filter(d=>older ? pages.get(d)?.more : !pages.has(d));
     try{
-        for(const d of selected){
-          const prior=previous.get(d);
-          if(older && (!prior || prior.samples.length<limit))continue;
-          const query=new URLSearchParams({series_id:d.id,limit});
-          if(older)query.set('before_id',prior.oldest_id);
-          const res=await fetch('/api/telemetry/samples?'+query,{cache:'no-store'});
-          const data=await res.json();if(token!==revision)return;
+      // Give every trace a recent slice before fetching any larger batches.
+      for(const limit of older?[batch]:[32,batch]){
+        for(const d of targets){
+          const prior=pages.get(d);
+          if(prior && !prior.more)continue;
+          const query=new URLSearchParams({series_id:d.id,limit,stats:0});
+          if(prior)query.set('before_id',prior.oldest_id);
+          const res=await fetch('/api/telemetry/samples?'+query,{cache:'no-store',signal:pending.signal});
+          const data=await res.json();
+          if(token!==revision)return;
           if(!res.ok || data.store_result!=='ok')throw Error(data.message||data.diagnostics?.last_message||data.store_result||res.status);
-          next.set(d,data);
+          const more=data.samples.length===limit && data.oldest_id && (!prior || data.oldest_id<prior.oldest_id);
+          pages.set(d,{samples:(prior?.samples||[]).concat(data.samples),oldest_id:data.oldest_id,more});
           renderDiagnostics(data.diagnostics);
-          const st=data.storage;
-          el('summary').textContent=st.observation_count+' raw observations stored · database '+st.data_bytes+' bytes · filesystem '+st.filesystem_used_bytes+' / '+st.filesystem_total_bytes+' bytes';
+          chartData();
         }
-        pages=next;el('older').disabled=![...pages.values()].some(p=>p.samples.length===limit);
-      chartData();
-    }catch(e){if(token===revision)el('message').textContent='Unable to load telemetry: '+e.message;}
+      }
+      loading=false;chartData();
+    }catch(e){
+      if(token!==revision)return;
+      loading=false;chartData();
+      el('message').textContent='Unable to load telemetry: '+e.message;
+    }finally{
+      if(token===revision)el('older').disabled=!hasOlder();
+    }
   }
   function controls(){
     const box=el('series'),exports=el('exports');box.replaceChildren();exports.replaceChildren();
@@ -304,7 +351,7 @@ body.compact h1,body.compact #summary,body.compact #diagnostics{display:none}
       btn.setAttribute('aria-pressed',selected.has(d));btn.onclick=()=>{
         if(selected.delete(d)){if(axis===d)axis=[...selected].at(-1);}
         else{selected.add(d);axis=d;}
-        controls();loadSamples();
+        controls();loadSamples(false,true);
       };box.append(btn);
       if(selected.has(d)){
         const a=document.createElement('a');a.href='/api/telemetry/export.csv?series_id='+d.id+'&limit=0';
@@ -313,16 +360,49 @@ body.compact h1,body.compact #summary,body.compact #diagnostics{display:none}
     }
   }
   async function loadSeries(){
-    const res=await fetch('/api/telemetry/series',{cache:'no-store'}),data=await res.json();
+    const res=await fetch('/api/telemetry/series?stats=0',{cache:'no-store'}),data=await res.json();
     if(!res.ok)throw Error(data.message||res.status);
-    el('events-link').hidden=!data.sql_reports;
+    backend=data.backend==='sqlite'?'SQLite':data.backend==='csv'?'CSV':'Application store';
     descriptors=data.series||[];
     for(const sql of data.sql_reports||[])el('sql').add(new Option(sql,sql));
     el('sql-panel').hidden=!el('sql').length;
-    const requested=params.get('series');
-    for(const d of descriptors)if(d.visible_by_default || d.key===requested || String(d.id)===requested)selected.add(d);
-    axis=[...selected].at(-1);controls();await loadSamples();
+    for(const d of descriptors)el('query-series').add(new Option(d.name,d.id));
+    applyDefaults(params.get('series'));
   }
+
+  function applyDefaults(requested){
+    let saved;
+    try{saved=JSON.parse(localStorage.getItem(preference));}catch{}
+    selected.clear();
+    for(const d of descriptors){
+      if(requested ? d.key===requested || String(d.id)===requested :
+         Array.isArray(saved) ? saved.includes(d.key) : d.visible_by_default)selected.add(d);
+    }
+    if(!selected.size)for(const d of descriptors)if(d.visible_by_default)selected.add(d);
+    axis=[...selected][0];controls();loadSamples();
+  }
+  el('save').onclick=()=>{
+    if(!selected.size)return;
+    try{
+      localStorage.setItem(preference,JSON.stringify([...selected].map(d=>d.key)));
+      el('message').textContent='Default traces saved for this browser.';
+    }catch{el('message').textContent='Browser storage unavailable.';}
+  };
+  el('defaults').onclick=()=>{
+    try{localStorage.removeItem(preference);applyDefaults();}
+    catch{el('message').textContent='Browser storage unavailable.';}
+  };
+  el('query').onsubmit=async e=>{
+    e.preventDefault();
+    const args=new URLSearchParams({series_id:el('query-series').value,limit:el('size').value,stats:0});
+    if(el('before').value)args.set('before_id',el('before').value);
+    const url='/api/telemetry/samples?'+args;
+    el('query-link').href=url;el('query-link').textContent='Open JSON';
+    try{
+      const response=await fetch(url,{cache:'no-store'});
+      el('result').textContent=JSON.stringify(await response.json(),null,2);
+    }catch(error){el('result').textContent=error.message;}
+  };
 
   el('run-sql').addEventListener('click', async () => {
     try {
@@ -343,6 +423,9 @@ body.compact h1,body.compact #summary,body.compact #diagnostics{display:none}
   el('refresh').onclick=()=>descriptors.length?loadSamples():loadSeries().catch(e=>{el('message').textContent=e.message;});
   el('newest').onclick=()=>loadSamples();el('older').onclick=()=>loadSamples(true);
   el('limit').onchange=()=>loadSamples();
+  if(params.get('compact')==='1')setInterval(()=>{
+    if(!document.hidden && !loading && automatic && ![...pages.values()].some(p=>p.samples.length>32+Number(el('limit').value)))loadSamples();
+  },300000);
   window.addEventListener('resize', drawChart);
   loadSeries().catch(error => { el('message').textContent = 'Unable to load series: ' + error.message; });
 })();

@@ -79,7 +79,7 @@ struct SeriesDescriptor {
     bool eventDriven = false;
     int8_t precision = -1; // Display decimals, or -1 for automatic formatting.
     bool visibleByDefault = false;
-    uint16_t rangeSeconds = 0; // UTC buckets for numeric gauges; zero disables rollups.
+    uint16_t rangeSeconds = 0; // UTC buckets for gauges and sampled Boolean states. Zero disables rollups.
 };
 
 struct NumericObservation {

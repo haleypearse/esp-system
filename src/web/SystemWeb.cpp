@@ -6,6 +6,10 @@
 #include "TelemetryPage.h"
 #include <ArduinoJson.h>
 #include <Update.h>
+#include <esp_system.h>
+#ifndef ESP_SYSTEM_SQLITE
+#include <Preferences.h>
+#endif
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -14,6 +18,14 @@
 namespace EspSystem {
 
 namespace {
+#ifndef ESP_SYSTEM_SQLITE
+struct BootHistory {
+    uint32_t number;
+    int reasons[4];
+    int64_t times[4];
+};
+#endif
+
 String htmlEscape(const String& input)
 {
     String out;
@@ -124,6 +136,8 @@ bool appendSeriesJson(void* opaque, const Telemetry::SeriesDescriptor& series)
     context.body += String(static_cast<uint8_t>(series.aggregation));
     context.body += ",\"precision\":";
     context.body += String(int(series.precision));
+    context.body += ",\"range_seconds\":";
+    context.body += String(series.rangeSeconds);
     context.body += ",\"visible_by_default\":";
     context.body += series.visibleByDefault ? "true" : "false";
     context.body += ",\"event_driven\":";
@@ -369,12 +383,71 @@ void SystemWeb::begin(const FirmwareInfo& firmware,
     setupRoutes();
     _server->begin();
     _enabled = true;
-    logEvent("system.start", "Management server started");
+    char restart[100];
+    snprintf(restart, sizeof(restart), "Reset reason %d, firmware %.48s", int(esp_reset_reason()), _firmware.version.c_str());
+#ifdef ESP_SYSTEM_SQLITE
+    logEvent("system.restart", restart);
+#else
+    // Record resets before network time is available, including rapid reboot loops.
+    Preferences prefs;
+    BootHistory history{};
+    if (prefs.begin("esp-audit", false)) {
+        if (prefs.getBytesLength("boots1") == sizeof(history))
+            prefs.getBytes("boots1", &history, sizeof(history));
+        const unsigned index = history.number % 4;
+        history.reasons[index] = int(esp_reset_reason());
+        history.times[index] = time(nullptr);
+        ++history.number;
+        const bool saved = prefs.putBytes("boots1", &history, sizeof(history)) == sizeof(history);
+        _bootRecorded = saved;
+        prefs.end();
+        for (uint32_t age = history.number < 4 ? history.number : 4; age; --age) {
+            const uint32_t slot = (history.number - age) % 4;
+            snprintf(restart, sizeof(restart), "Boot %lu, reset reason %d",
+                     static_cast<unsigned long>(history.number - age + 1), history.reasons[slot]);
+            _ramEvents.logEventAt("system.restart", restart, history.times[slot]);
+        }
+        if (!saved) logEvent("audit.error", "Could not save restart history");
+    } else {
+        logEvent("system.restart", restart);
+    }
+#endif
 }
 
 void SystemWeb::loop()
 {
-    if (_enabled && _server) _server->handleClient();
+    if (!_enabled || !_server) return;
+    const bool connected = _wifi.connected();
+    if (connected != _lastConnected) {
+        _lastConnected = connected;
+        logEvent("wifi", connected ? "Station connected" : "Station disconnected");
+    }
+    const time_t now = time(nullptr);
+    if (!_clockReady && now > 1700000000) {
+        _clockReady = true;
+        const time_t boot = now - millis() / 1000;
+#ifndef ESP_SYSTEM_SQLITE
+        // Anchor the most recent reboot once, so it has a date on subsequent boots.
+        Preferences prefs;
+        BootHistory history{};
+        if (_bootRecorded && prefs.begin("esp-audit", false)) {
+            if (prefs.getBytes("boots1", &history, sizeof(history)) == sizeof(history) && history.number) {
+                const unsigned index = (history.number - 1) % 4;
+                if (history.times[index] < 1700000000) {
+                    history.times[index] = boot;
+                    prefs.putBytes("boots1", &history, sizeof(history));
+                }
+            }
+            prefs.end();
+        }
+#endif
+        char message[96] = "Clock synchronized";
+        struct tm utc{};
+        if (gmtime_r(&boot, &utc))
+            strftime(message, sizeof(message), "Clock available, estimated restart %Y-%m-%d %H:%M:%S UTC", &utc);
+        logEvent("system.clock", message);
+    }
+    _server->handleClient();
 }
 
 bool SystemWeb::originAllowed()
@@ -491,10 +564,10 @@ void SystemWeb::handleStatus()
     doc["rollback_available"] = _ota.rollbackAvailable();
     doc["management_port"] = _port;
     doc["telemetry_available"] = (_telemetryStore != nullptr);
+    if (_telemetryStore) doc["telemetry_backend"] = _telemetryStore->backendName();
 #ifdef ESP_SYSTEM_SQLITE
     if (_sqlite && _telemetryStore == _sqlite) {
         const auto stats = _sqlite->stats();
-        doc["telemetry_backend"] = "sqlite";
         doc["telemetry_ready"] = stats.ready;
         doc["telemetry_series"] = stats.seriesCount;
         doc["telemetry_observations"] = stats.observationCount;
@@ -550,7 +623,7 @@ void SystemWeb::handleTelemetrySeries()
         return;
     }
 
-    const Telemetry::StorageStats stats = _telemetryStore->stats();
+    const bool lightweight = _server->arg("stats") == "0";
 #ifdef ESP_SYSTEM_SQLITE
     if (_sqlite && _telemetryStore == _sqlite) {
         body += "],\"range_report\":";
@@ -562,7 +635,15 @@ void SystemWeb::handleTelemetrySeries()
         }
     }
 #endif
-    body += "],\"storage\":{";
+    body += "],\"backend\":";
+    appendJsonString(body, _telemetryStore->backendName());
+    if (lightweight) {
+        body += '}';
+        _server->send(200, "application/json", body);
+        return;
+    }
+    const Telemetry::StorageStats stats = _telemetryStore->stats();
+    body += ",\"storage\":{";
     body += "\"ready\":";
     body += stats.ready ? "true" : "false";
     body += ",\"series_count\":";
@@ -615,17 +696,20 @@ void SystemWeb::handleTelemetrySamples()
     else ending += "null";
     ending += ",\"store_result\":";
     appendJsonString(ending, storeResultName(result));
-    ending += ",\"storage\":{";
-    const Telemetry::StorageStats stats = _telemetryStore->stats();
-    ending += "\"observation_count\":";
-    appendUnsigned(ending, stats.observationCount);
-    ending += ",\"data_bytes\":";
-    appendUnsigned(ending, stats.dataBytes);
-    ending += ",\"filesystem_total_bytes\":";
-    appendUnsigned(ending, stats.filesystemTotalBytes);
-    ending += ",\"filesystem_used_bytes\":";
-    appendUnsigned(ending, stats.filesystemUsedBytes);
-    ending += "},\"diagnostics\":{";
+    if (_server->arg("stats") != "0") {
+        ending += ",\"storage\":{";
+        const Telemetry::StorageStats stats = _telemetryStore->stats();
+        ending += "\"observation_count\":";
+        appendUnsigned(ending, stats.observationCount);
+        ending += ",\"data_bytes\":";
+        appendUnsigned(ending, stats.dataBytes);
+        ending += ",\"filesystem_total_bytes\":";
+        appendUnsigned(ending, stats.filesystemTotalBytes);
+        ending += ",\"filesystem_used_bytes\":";
+        appendUnsigned(ending, stats.filesystemUsedBytes);
+        ending += '}';
+    }
+    ending += ",\"diagnostics\":{";
     const Telemetry::StoreDiagnostics diagnostics = _telemetryStore->diagnostics();
     ending += "\"read_operations\":";
     appendUnsigned(ending, diagnostics.readOperations);
@@ -923,16 +1007,31 @@ void SystemWeb::handleNotFound()
 String SystemWeb::htmlPage() const
 {
     String html;
-    html.reserve(3000);
+    html.reserve(4200);
     html += "<!doctype html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'><title>";
     html += htmlEscape(_firmware.product);
     html += "</title><style>body{font-family:system-ui;max-width:720px;margin:40px auto;padding:0 18px}a{display:inline-block;margin:8px 0}pre{background:#f4f4f4;padding:12px}</style></head><body>";
     html += "<h1>" + htmlEscape(_firmware.product) + "</h1>";
     html += "<p>Firmware <b>" + htmlEscape(_firmware.version) + "</b><br>Hardware <code>" + htmlEscape(_firmware.hardware) + "</code><br>IP <code>" + htmlEscape(_wifi.address().toString()) + "</code></p>";
     html += "<p><a href='/api/system'>System JSON</a></p>";
-    html += R"HTML(<details id="recentEvents"><summary>System event log</summary>
+    html += R"HTML(<details id="settings"><summary>Telemetry settings JSON</summary>
+<p>Firmware settings are read-only. Choose traces in <a href="/telemetry">Telemetry</a> and save your defaults in this browser.</p>
+<pre style="overflow:auto"></pre></details>
+<details id="recentEvents"><summary>System event log</summary>
 <ol></ol><a href="/api/system/events">Full event report</a></details>
 <script>
+document.getElementById('settings').addEventListener('toggle',async function(){
+    if (!this.open) return;
+    const output=this.querySelector('pre');
+    try {
+        const response=await fetch('/api/telemetry/series?stats=0',{cache:'no-store'});
+        const data=await response.json();
+        if(!response.ok) throw Error(data.message || response.status);
+        let saved=null;
+        try{saved=JSON.parse(localStorage.getItem('esp.telemetry.defaults'));}catch{}
+        output.textContent=JSON.stringify({backend:data.backend,browser_defaults:saved,series:data.series},null,2);
+    } catch(error) { output.textContent=error.message; }
+});
 document.getElementById('recentEvents').addEventListener('toggle',async function(){
     if (!this.open) return;
     const list=this.querySelector('ol');
@@ -943,7 +1042,9 @@ document.getElementById('recentEvents').addEventListener('toggle',async function
         list.replaceChildren();
         for (const event of data.events) {
             const item=document.createElement('li');
-            item.textContent=event.source+' — '+event.message+(event.storage==='RAM'?' (RAM)':'');
+            const seconds=Number(event.epoch);
+            const stamp=seconds>1700000000 ? new Date(seconds*1000).toLocaleString() : 'Boot +'+seconds+' s (clock unsynced)';
+            item.textContent=stamp+' · '+event.source+' — '+event.message+(event.storage==='RAM'?' (RAM)':'');
             list.appendChild(item);
         }
         if (!data.events.length) list.textContent=data.last_diagnostic || 'No events recorded.';

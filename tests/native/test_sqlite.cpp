@@ -93,6 +93,9 @@ static void testRanges() {
         assert(store.append(at,samples,1));
     }
     assert(scalar("SELECT count(*) FROM history WHERE level=2")==64);
+    std::string historySeries;
+    assert(store.report(SqliteStore::reports[3],firstValue,&historySeries)==StoreResult::Ok);
+    assert(historySeries=="1");
     assert(scalar("SELECT min(first_ms)>500 FROM history WHERE level=2")==1);
     store.close();
     store.logEvent("app.controller","Compressor started");
@@ -156,9 +159,32 @@ static void testFullDatabase() {
     std::remove(path);
 }
 
+static void testSampledState() {
+    SqliteStore store;
+    assert(store.open(":memory:"));
+    SeriesDescriptor state{1,"relay","Relay","state",ValueType::Boolean,SeriesKind::State,
+                           AggregationKind::StateDuration,false,0,true,1800};
+    assert(store.registerSeries(&state,1));
+    StoredSample samples[32];
+    for (int i=0;i<32;++i) {
+        samples[i].seriesId=1;
+        samples[i].valueType=ValueType::Boolean;
+        samples[i].signedValue=i%2;
+    }
+    for (int i=0;i<65;++i)
+        assert(store.append({1800000000000LL+i,0,1,true},samples,32));
+    std::vector<StoredSample> rows;
+    assert(store.visitSamples({1,0,0},collect,&rows)==StoreResult::Ok);
+    assert(rows.front().valueType==ValueType::Boolean);
+    const auto& summary=rows.back();
+    assert(summary.represented>=128 && summary.valueType==ValueType::Float64);
+    assert(summary.floatingValue==0.5 && summary.minimum==0 && summary.maximum==1);
+}
+
 int main() {
     testRanges();
     testFullDatabase();
+    testSampledState();
     char path[] = "/tmp/esp-system-telemetry-XXXXXX";
     int fd = mkstemp(path);
     assert(fd >= 0);

@@ -12,6 +12,7 @@ namespace EspSystem { namespace Telemetry {
 // Single-owner store. The firmware loop serializes writes, reads and filesystem maintenance.
 class SqliteStore final : public Store, public EventQueue {
 public:
+    const char* backendName() const override { return "sqlite"; }
     SqliteStore() = default;
     SqliteStore(const SqliteStore&) = delete;
     SqliteStore& operator=(const SqliteStore&) = delete;

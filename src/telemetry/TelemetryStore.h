@@ -87,6 +87,7 @@ using SampleVisitor = bool (*)(void* context, const StoredSample& sample);
 class Store {
 public:
     virtual ~Store() = default;
+    virtual const char* backendName() const { return "application"; }
 
     virtual StoreResult visitSeries(SeriesVisitor visitor, void* context) const = 0;
     virtual StoreResult visitSamples(const SampleQuery& query,
