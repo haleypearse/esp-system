@@ -177,12 +177,16 @@ bool SqliteStore::registerSeries(const SeriesDescriptor* series, size_t count) {
     for (size_t i = 0; i < count; ++i) {
         const auto& s = series[i];
         sqlite3_stmt* stmt = insert.stmt;
+        const bool numeric = s.kind == SeriesKind::Gauge && s.aggregation == AggregationKind::NumericStatistics;
+        // For sampled Boolean state, total/n is the fraction of observations on.
+        const bool sampledState = s.kind == SeriesKind::State && s.valueType == ValueType::Boolean &&
+                                  s.aggregation == AggregationKind::StateDuration;
         if (!s.id || sqlite3_bind_int(stmt,1,s.id) || sqlite3_bind_text(stmt,2,s.key,-1,SQLITE_STATIC) ||
             sqlite3_bind_text(stmt,3,s.name,-1,SQLITE_STATIC) || sqlite3_bind_text(stmt,4,s.unit,-1,SQLITE_STATIC) ||
             sqlite3_bind_int(stmt,5,int(s.valueType)) || sqlite3_bind_int(stmt,6,int(s.kind)) ||
             sqlite3_bind_int(stmt,7,int(s.aggregation)) || sqlite3_bind_int(stmt,8,s.eventDriven) ||
             s.precision < -1 || s.precision > 9 ||
-            (s.rangeSeconds && (s.kind != SeriesKind::Gauge || s.aggregation != AggregationKind::NumericStatistics)) ||
+            (s.rangeSeconds && !numeric && !sampledState) ||
             sqlite3_bind_int(stmt,9,s.precision) || sqlite3_bind_int(stmt,10,s.visibleByDefault) ||
             sqlite3_bind_int(stmt,11,s.rangeSeconds) || sqlite3_step(stmt) != SQLITE_DONE || sqlite3_changes(db_) != 1) {
             error("invalid or conflicting series registration");
@@ -386,7 +390,7 @@ const char* const SqliteStore::reports[] = {
     "SELECT id, series_id, utc_ms, monotonic_ms, boot_id, value, quality FROM samples ORDER BY id DESC LIMIT 20",
     "SELECT id, substr(key,1,80) AS key, substr(unit,1,16) AS unit, value_type FROM series ORDER BY id LIMIT 32",
     "SELECT pruned_through FROM retention LIMIT 1",
-    "SELECT series_id,start_ms,seconds,low,high,total/n AS mean,n FROM ranges ORDER BY start_ms DESC,series_id LIMIT 32",
+    "SELECT series_id,first_ms,last_ms,span,low,high,total/n AS mean,n FROM history ORDER BY id DESC LIMIT 32",
     "SELECT id,epoch,source,message FROM events ORDER BY id DESC LIMIT 32"
 };
 
