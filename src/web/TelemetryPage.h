@@ -62,7 +62,7 @@ body.compact h1,body.compact #summary,body.compact #diagnostics,body.compact #sy
     <button id="refresh" type="button">Refresh</button>
     <button id="newest" type="button">Newest</button>
     <button id="older" type="button" disabled>Load older</button>
-    <button id="save">Save defaults here</button><button id="defaults">Use firmware defaults</button>
+    <button id="save">Save defaults here</button><button id="defaults">Use device defaults</button>
     <span id="exports"></span>
   </div>
 </div>
@@ -306,6 +306,19 @@ body.compact h1,body.compact #summary,body.compact #diagnostics,body.compact #sy
       ' (cumulative since boot)';
   }
 
+  // Retry only idempotent chart reads after a transient radio interruption.
+  async function chartRequest(url,signal){
+    for(let attempt=0; ; ++attempt){
+      try{
+        const response=await fetch(url,{cache:'no-store',signal});
+        if(response.status===503 && attempt===0)throw Error('Store unavailable');
+        return response;
+      }catch(error){
+        if(attempt || signal?.aborted)throw error;
+        await new Promise(resolve=>setTimeout(resolve,1200));
+      }
+    }
+  }
   const hasOlder=()=>[...selected].some(d=>pages.get(d)?.more);
   async function loadSamples(older=false,keep=false){
     const token=++revision;
@@ -325,7 +338,7 @@ body.compact h1,body.compact #summary,body.compact #diagnostics,body.compact #sy
           if(prior && !prior.more)continue;
           const query=new URLSearchParams({series_id:d.id,limit,stats:0});
           if(prior)query.set('before_id',prior.oldest_id);
-          const res=await fetch('/api/telemetry/samples?'+query,{cache:'no-store',signal:pending.signal});
+          const res=await chartRequest('/api/telemetry/samples?'+query,pending.signal);
           const data=await res.json();
           if(token!==revision)return;
           if(!res.ok || data.store_result!=='ok')throw Error(data.message||data.diagnostics?.last_message||data.store_result||res.status);
@@ -360,7 +373,7 @@ body.compact h1,body.compact #summary,body.compact #diagnostics,body.compact #sy
     }
   }
   async function loadSeries(){
-    const res=await fetch('/api/telemetry/series?stats=0',{cache:'no-store'}),data=await res.json();
+    const res=await chartRequest('/api/telemetry/series?stats=0'),data=await res.json();
     if(!res.ok)throw Error(data.message||res.status);
     backend=data.backend==='sqlite'?'SQLite':data.backend==='csv'?'CSV':'Application store';
     descriptors=data.series||[];
@@ -420,11 +433,15 @@ body.compact h1,body.compact #summary,body.compact #diagnostics,body.compact #sy
       el('system-json').textContent = JSON.stringify(await response.json(),null,2);
     } catch (error) { el('system-json').textContent = error.message; }
   });
-  el('refresh').onclick=()=>descriptors.length?loadSamples():loadSeries().catch(e=>{el('message').textContent=e.message;});
+  function refreshChart(){
+    if(descriptors.length)return loadSamples();
+    return loadSeries().catch(e=>{el('message').textContent=e.message;});
+  }
+  el('refresh').onclick=refreshChart;
   el('newest').onclick=()=>loadSamples();el('older').onclick=()=>loadSamples(true);
   el('limit').onchange=()=>loadSamples();
   if(params.get('compact')==='1')setInterval(()=>{
-    if(!document.hidden && !loading && automatic && ![...pages.values()].some(p=>p.samples.length>32+Number(el('limit').value)))loadSamples();
+    if(!document.hidden && !loading && automatic && ![...pages.values()].some(p=>p.samples.length>32+Number(el('limit').value)))refreshChart();
   },300000);
   window.addEventListener('resize', drawChart);
   loadSeries().catch(error => { el('message').textContent = 'Unable to load series: ' + error.message; });

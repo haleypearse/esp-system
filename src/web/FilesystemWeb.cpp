@@ -117,7 +117,9 @@ void SystemWeb::setupFilesystemRoutes() {
             entry = directory.openNextFile();
         }
         directory.close();
-        json += "],\"truncated\":" + String(truncated ? "true" : "false") + "}";
+        json += "],\"total_bytes\":" + String(LittleFS.totalBytes());
+        json += ",\"used_bytes\":" + String(LittleFS.usedBytes());
+        json += ",\"truncated\":" + String(truncated ? "true" : "false") + "}";
         sendJson(json);
     });
 

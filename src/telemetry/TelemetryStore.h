@@ -19,6 +19,20 @@ enum class StoreResult : uint8_t {
     IoError = 5
 };
 
+struct RetentionPolicy {
+    uint16_t rawRows = 2048;
+    uint16_t batchRows = 128;
+    uint16_t fineBuckets = 96;
+    uint16_t coarseBuckets = 64;
+    uint16_t coarseFactor = 12;
+
+    bool valid() const {
+        return rawRows >= 128 && rawRows <= 4096 && batchRows >= 32 && batchRows <= 128 &&
+               fineBuckets >= 1 && coarseBuckets >= 1 && fineBuckets + coarseBuckets <= 256 &&
+               coarseFactor >= 2 && coarseFactor <= 48;
+    }
+};
+
 struct SampleQuery {
     uint16_t seriesId = 0;
 

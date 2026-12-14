@@ -201,17 +201,17 @@ bool SqliteStore::registerSeries(const SeriesDescriptor* series, size_t count) {
     return false;
 }
 
-// Also retire partial batches when a nearly full database has fewer than 128 rows.
-static bool markOldest(sqlite3* db) {
-    return sqlite3_exec(db,
-        "UPDATE retention SET pruned_through=coalesce("
-        "(SELECT max(id) FROM (SELECT id FROM samples ORDER BY id LIMIT 128)),pruned_through)",
-        nullptr,nullptr,nullptr)==SQLITE_OK;
+// Also retire partial batches when fewer than batchRows samples remain.
+static bool markOldest(sqlite3* db, unsigned batch) {
+    Statement mark;
+    return mark.prepare(db, "UPDATE retention SET pruned_through=coalesce("
+        "(SELECT max(id) FROM (SELECT id FROM samples ORDER BY id LIMIT ?)),pruned_through)") &&
+        sqlite3_bind_int(mark.stmt,1,batch)==SQLITE_OK && sqlite3_step(mark.stmt)==SQLITE_DONE;
 }
 
 // Each compacted row owns a disjoint set of retired samples. The newest
 // constituent ID is its paging cursor. Boot and quality boundaries stay intact.
-static bool retireOldest(sqlite3* db) {
+static bool retireOldest(sqlite3* db, const RetentionPolicy& policy) {
     const char* combine =
         " ON CONFLICT(level,series_id,bucket,span,boot,quality) DO UPDATE SET "
         "id=max(id,excluded.id),first_ms=min(first_ms,excluded.first_ms),last_ms=max(last_ms,excluded.last_ms),"
@@ -222,23 +222,33 @@ static bool retireOldest(sqlite3* db) {
         "FROM samples r JOIN series s ON s.id=r.series_id WHERE r.id<=(SELECT pruned_through FROM retention) "
         "AND r.utc_ms IS NOT NULL AND (r.quality&1)=0 AND r.value IS NOT NULL AND s.range_seconds>0 "
         "GROUP BY s.id,r.utc_ms/(s.range_seconds*1000),r.boot_id,r.quality";
-    // Move the oldest excess fine buckets into windows twelve times as wide.
     const char* coarse =
-        "INSERT INTO history SELECT 2,series_id,bucket/12,span*12,boot,quality,max(id),min(first_ms),"
+        "INSERT INTO history SELECT 2,series_id,bucket/?1,span*?1,boot,quality,max(id),min(first_ms),"
         "max(last_ms),min(low),max(high),sum(total),sum(n) FROM "
-        "(SELECT * FROM history WHERE level=1 ORDER BY id DESC LIMIT -1 OFFSET 96) "
-        "WHERE 1 GROUP BY series_id,bucket/12,span,boot,quality";
-    auto merge = [&](const char* select) {
+        "(SELECT * FROM history WHERE level=1 ORDER BY id DESC LIMIT -1 OFFSET ?2) "
+        "WHERE 1 GROUP BY series_id,bucket/?1,span,boot,quality";
+    auto merge = [&](const char* select, bool rollup) {
         char* sql = sqlite3_mprintf("%s%s", select, combine);
         if (!sql) return false;
-        const int rc = sqlite3_exec(db, sql, nullptr,nullptr,nullptr);
+        Statement query;
+        const bool prepared = query.prepare(db,sql);
         sqlite3_free(sql);
-        return rc == SQLITE_OK;
+        if (!prepared) return false;
+        if (rollup && (sqlite3_bind_int(query.stmt,1,policy.coarseFactor) ||
+                       sqlite3_bind_int(query.stmt,2,policy.fineBuckets))) return false;
+        return sqlite3_step(query.stmt)==SQLITE_DONE;
     };
-    return markOldest(db) && merge(fine) && merge(coarse) &&
-        sqlite3_exec(db,"DELETE FROM history WHERE level=1 AND id IN (SELECT id FROM history WHERE level=1 ORDER BY id DESC LIMIT -1 OFFSET 96);"
-                       "DELETE FROM history WHERE level=2 AND id IN (SELECT id FROM history WHERE level=2 ORDER BY id DESC LIMIT -1 OFFSET 64);"
-                       "DELETE FROM samples WHERE id<=(SELECT pruned_through FROM retention);",nullptr,nullptr,nullptr)==SQLITE_OK;
+    auto trim = [&](int level, int keep) {
+        Statement query;
+        return query.prepare(db,"DELETE FROM history WHERE level=?1 AND id IN "
+                                "(SELECT id FROM history WHERE level=?1 ORDER BY id DESC LIMIT -1 OFFSET ?2)") &&
+               sqlite3_bind_int(query.stmt,1,level)==SQLITE_OK &&
+               sqlite3_bind_int(query.stmt,2,keep)==SQLITE_OK && sqlite3_step(query.stmt)==SQLITE_DONE;
+    };
+    return markOldest(db,policy.batchRows) && merge(fine,false) && merge(coarse,true) &&
+           trim(1,policy.fineBuckets) && trim(2,policy.coarseBuckets) &&
+           sqlite3_exec(db,"DELETE FROM samples WHERE id<=(SELECT pruned_through FROM retention)",
+                        nullptr,nullptr,nullptr)==SQLITE_OK;
 }
 
 bool SqliteStore::append(const Timestamp& at, const StoredSample* samples, size_t count) {
@@ -248,7 +258,7 @@ bool SqliteStore::append(const Timestamp& at, const StoredSample* samples, size_
     if (failure == SQLITE_FULL) {
         // A failed summary insert must not undo emergency eviction.
         if (sqlite3_exec(db_, "BEGIN", nullptr,nullptr,nullptr)==SQLITE_OK &&
-            markOldest(db_) &&
+            markOldest(db_,retention_.batchRows) &&
             sqlite3_exec(db_, "DELETE FROM samples WHERE id<=(SELECT pruned_through FROM retention);"
                               "COMMIT", nullptr,nullptr,nullptr)==SQLITE_OK) {
             logEvent("telemetry.retention","Capacity reached; retrying after raw sample eviction");
@@ -278,8 +288,8 @@ bool SqliteStore::appendOnce(const Timestamp& at, const StoredSample* samples, s
     const int64_t pages = scalar(db_, "PRAGMA page_count");
     const int64_t freePages = scalar(db_, "PRAGMA freelist_count");
     ok = ok && pages >= 0 && freePages >= 0;
-    if (ok && compact && rows > 0 && (rows + static_cast<int64_t>(count) > 2048 || pages-freePages >= maintenancePages_)) {
-        ok = retireOldest(db_);
+    if (ok && compact && rows > 0 && (rows + static_cast<int64_t>(count) > retention_.rawRows || pages-freePages >= maintenancePages_)) {
+        ok = retireOldest(db_,retention_);
     }
     Statement insert;
     ok = ok && insert.prepare(db_, "INSERT INTO samples(series_id,utc_ms,monotonic_ms,boot_id,value,quality,sequence) "

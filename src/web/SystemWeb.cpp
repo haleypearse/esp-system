@@ -6,6 +6,9 @@
 #include "TelemetryPage.h"
 #include <ArduinoJson.h>
 #include <Update.h>
+#include <LittleFS.h>
+#include <esp_ota_ops.h>
+#include "ConfigurationPage.h"
 #include <esp_system.h>
 #ifndef ESP_SYSTEM_SQLITE
 #include <Preferences.h>
@@ -479,10 +482,21 @@ bool SystemWeb::authenticateUpdate()
     return false;
 }
 
+bool SystemWeb::onStationSubnet(const IPAddress& peer)
+{
+    const uint32_t mask = WiFi.subnetMask();
+    const uint32_t local = WiFi.localIP();
+    const uint32_t address = peer;
+    return WiFi.status() == WL_CONNECTED && local && mask && address &&
+           (local & mask) == (address & mask);
+}
+
 bool SystemWeb::authenticateTelemetry()
 {
     if (!_server) return false;
     if (!_telemetryRequireAuthentication) return true;
+    if (_lanTelemetry && _server->method() == HTTP_GET &&
+        onStationSubnet(_server->client().remoteIP())) return true;
     if (_otaUsername.isEmpty() || _otaPassword.isEmpty()) {
         _server->send(503, "text/plain; charset=utf-8",
                       "Telemetry authentication requires otaUsername and otaPassword, "
@@ -500,6 +514,30 @@ void SystemWeb::setupRoutes()
     _server->on("/update", HTTP_GET, [this]() { handleUpdatePage(); });
     _server->on("/telemetry", HTTP_GET, [this]() { handleTelemetryPage(); });
     _server->on("/api/system", HTTP_GET, [this]() { handleStatus(); });
+    if (_readConfig && _writeConfig) {
+        _server->on("/configuration", HTTP_GET, [this]() {
+            if (authenticateUpdate()) _server->send_P(200,"text/html; charset=utf-8",kConfigurationPage);
+        });
+        _server->on("/api/system/config", HTTP_GET, [this]() {
+            if (!authenticateUpdate()) return;
+            _server->sendHeader("Cache-Control","no-store");
+            const String body = _readConfig();
+            if (!body.length()) _server->send(503,"text/plain","Configuration unavailable");
+            else _server->send(200,"application/json",body);
+        });
+        _server->on("/api/system/config", HTTP_POST, [this]() {
+            if (!originAllowed() || !authenticateUpdate()) return;
+            const String body = _server->arg("plain");
+            if (!body.length() || body.length() > 4096) {
+                _server->send(400,"text/plain","Expected a JSON document up to 4096 bytes");
+                return;
+            }
+            String message;
+            const int status = _writeConfig(body,message);
+            if (status == 200) logEvent("config.save","Device configuration updated");
+            _server->send(status,"text/plain; charset=utf-8",message);
+        });
+    }
 #ifndef ESP_SYSTEM_SQLITE
     if (_filesystemChanged)
 #endif
@@ -563,6 +601,21 @@ void SystemWeb::handleStatus()
     doc["update_source"] = _ota.status().source;
     doc["rollback_available"] = _ota.rollbackAvailable();
     doc["management_port"] = _port;
+    doc["heap_total"] = ESP.getHeapSize();
+    doc["heap_free"] = ESP.getFreeHeap();
+    doc["heap_min_free"] = ESP.getMinFreeHeap();
+    doc["heap_largest_block"] = ESP.getMaxAllocHeap();
+    doc["app_bytes"] = ESP.getSketchSize();
+    const esp_partition_t* running = esp_ota_get_running_partition();
+    if (running) doc["app_capacity"] = running->size;
+    if (_filesystemChanged
+#ifdef ESP_SYSTEM_SQLITE
+        || _sqlite
+#endif
+    ) {
+        doc["filesystem_total"] = LittleFS.totalBytes();
+        doc["filesystem_used"] = LittleFS.usedBytes();
+    }
     doc["telemetry_available"] = (_telemetryStore != nullptr);
     if (_telemetryStore) doc["telemetry_backend"] = _telemetryStore->backendName();
 #ifdef ESP_SYSTEM_SQLITE
@@ -1007,15 +1060,40 @@ void SystemWeb::handleNotFound()
 String SystemWeb::htmlPage() const
 {
     String html;
-    html.reserve(4200);
+    html.reserve(6200);
     html += "<!doctype html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'><title>";
     html += htmlEscape(_firmware.product);
     html += "</title><style>body{font-family:system-ui;max-width:720px;margin:40px auto;padding:0 18px}a{display:inline-block;margin:8px 0}pre{background:#f4f4f4;padding:12px}</style></head><body>";
     html += "<h1>" + htmlEscape(_firmware.product) + "</h1>";
     html += "<p>Firmware <b>" + htmlEscape(_firmware.version) + "</b><br>Hardware <code>" + htmlEscape(_firmware.hardware) + "</code><br>IP <code>" + htmlEscape(_wifi.address().toString()) + "</code></p>";
     html += "<p><a href='/api/system'>System JSON</a></p>";
-    html += R"HTML(<details id="settings"><summary>Telemetry settings JSON</summary>
-<p>Firmware settings are read-only. Choose traces in <a href="/telemetry">Telemetry</a> and save your defaults in this browser.</p>
+    if (_readConfig && _writeConfig) html += "<p><a href='/configuration'>Edit device configuration JSON</a></p>";
+    html += R"HTML(<section id="resources"><strong>Resources</strong><div></div></section>
+<script>
+async function resources(){
+    const panel=document.querySelector('#resources div');
+    try {
+        const response=await fetch('/api/system',{cache:'no-store'});
+        const s=await response.json();
+        panel.replaceChildren();
+        function bar(label,used,total){
+            if(!total || !Number.isFinite(used))return;
+            const meter=document.createElement('progress');
+            meter.max=total;meter.value=used;meter.style.cssText='display:block;width:100%';
+            const text=label+' · '+Math.round(100*used/total)+'% used · '+((total-used)/1024).toFixed(1)+' of '+(total/1024).toFixed(1)+' KiB free';
+            meter.setAttribute('aria-label',text);
+            panel.append(text,meter);
+        }
+        bar('Heap',s.heap_total-s.heap_free,s.heap_total);
+        bar('Running app slot',s.app_bytes,s.app_capacity);
+        bar('LittleFS',s.filesystem_used,s.filesystem_total);
+        if(s.filesystem_total===0)panel.append('LittleFS unavailable');
+        if(s.heap_total)panel.append('Minimum free heap '+(s.heap_min_free/1024).toFixed(1)+' KiB · largest allocation '+(s.heap_largest_block/1024).toFixed(1)+' KiB');
+    }catch{panel.textContent='Resource data unavailable.';}
+}
+resources();
+</script><details id="settings"><summary>Telemetry settings JSON</summary>
+<p>Active series metadata. Choose personal traces in <a href="/telemetry">Telemetry</a> and save your defaults in this browser.</p>
 <pre style="overflow:auto"></pre></details>
 <details id="recentEvents"><summary>System event log</summary>
 <ol></ol><a href="/api/system/events">Full event report</a></details>

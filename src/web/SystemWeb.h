@@ -33,6 +33,15 @@ public:
 #ifdef ESP_SYSTEM_SQLITE
     void setSqliteStore(Telemetry::SqliteStore* store) { _sqlite = store; }
 #endif
+    // Only opt in for a trusted station subnet. Administrative routes use OTA auth.
+    void allowLanTelemetry(bool enabled) { _lanTelemetry = enabled; }
+    static bool onStationSubnet(const IPAddress& peer);
+    using ReadConfig = String (*)();
+    using WriteConfig = int (*)(const String&, String&);
+    void setConfiguration(ReadConfig read, WriteConfig write) {
+        _readConfig = read;
+        _writeConfig = write;
+    }
     bool enabled() const { return _enabled; }
     uint16_t port() const { return _port; }
 
@@ -69,6 +78,9 @@ private:
     void handleEvents();
     void setupFilesystemRoutes();
     void (*_filesystemChanged)(bool) = nullptr;
+    ReadConfig _readConfig = nullptr;
+    WriteConfig _writeConfig = nullptr;
+    bool _lanTelemetry = false;
     bool _telemetryRequireAuthentication = true;
     FirmwareInfo _firmware;
     String _hostname;

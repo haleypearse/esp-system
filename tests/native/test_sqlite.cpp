@@ -181,10 +181,31 @@ static void testSampledState() {
     assert(summary.floatingValue==0.5 && summary.minimum==0 && summary.maximum==1);
 }
 
+static void testLiveRetentionPolicy() {
+    SqliteStore store;
+    assert(store.open(":memory:"));
+    SeriesDescriptor series{1,"t","Temperature","C",ValueType::Float64,SeriesKind::Gauge,
+                            AggregationKind::NumericStatistics,false,1,true,60};
+    assert(store.registerSeries(&series,1));
+    StoredSample sample;
+    sample.seriesId=1;
+    for (int i=0;i<128;++i)
+        assert(store.append({1800000000000LL+i*60000LL,0,1,true},&sample,1));
+    assert(store.setRetention({128,32,4,3,2}));
+    assert(!store.setRetention({128,32,4,3,0}));
+    assert(store.append({1800000000000LL+128*60000LL,0,1,true},&sample,1));
+    std::vector<StoredSample> rows;
+    assert(store.visitSamples({1,0,0},collect,&rows)==StoreResult::Ok);
+    assert(rows.size()==97+4+3);
+    assert(rows[96].represented==0 && rows[97].represented==1);
+    assert(rows.back().represented==2);
+}
+
 int main() {
     testRanges();
     testFullDatabase();
     testSampledState();
+    testLiveRetentionPolicy();
     char path[] = "/tmp/esp-system-telemetry-XXXXXX";
     int fd = mkstemp(path);
     assert(fd >= 0);

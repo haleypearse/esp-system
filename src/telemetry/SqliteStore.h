@@ -18,6 +18,11 @@ public:
     SqliteStore& operator=(const SqliteStore&) = delete;
     ~SqliteStore();
     bool open(const char* path);
+    bool setRetention(const RetentionPolicy& policy) {
+        if (!policy.valid()) return false;
+        retention_ = policy;
+        return true;
+    }
     void reportMountFailure();
     bool corrupt() const { return corrupt_; }
     void close();
@@ -39,6 +44,7 @@ private:
     bool appendOnce(const Timestamp&, const StoredSample*, size_t count, bool compact, int& failure);
     bool error(const char* operation) const;
     StoreResult readError(const char* operation) const;
+    RetentionPolicy retention_;
     int maintenancePages_ = 54;
     bool corrupt_ = false;
     sqlite3* db_ = nullptr;
