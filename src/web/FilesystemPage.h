@@ -3,6 +3,7 @@
 namespace EspSystem {
 static const char kFilesystemPage[] PROGMEM = R"HTML(<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>ESP System filesystem</title><style>body{font:16px system-ui;max-width:900px;margin:24px auto;padding:0 16px}button,a,td,th{padding:5px}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style><a href="/">ESP System</a>  <section class="card">
     <h2>LittleFS file browser</h2>
+    <div id="usage"></div><progress id="space" hidden style="width:100%" aria-label="LittleFS space used"></progress>
     <p class="small">Browse every entry in the persistent filesystem, preview text files (up to 16 KiB), or download complete files. The list is not restricted to CSV logs.</p>
     <div class="actions" style="align-items:center">
       <strong>Path: <code id="fsCurrentPath">/</code></strong>
@@ -38,6 +39,12 @@ async function loadFsDirectory(path=fsCurrentPath){
   try{
     const q=new URLSearchParams({path});
     const data=await requestJson('/api/filesystem/list?'+q);
+    $('space').hidden=!data.total_bytes;
+    if(data.total_bytes){
+      $('space').max=data.total_bytes;
+      $('space').value=data.used_bytes;
+      $('usage').textContent=(data.total_bytes-data.used_bytes)+' bytes free of '+data.total_bytes;
+    }
     fsCurrentPath=data.path||path;
     $('fsCurrentPath').textContent=fsCurrentPath;
     const entries=data.entries||[];
@@ -51,6 +58,7 @@ async function loadFsDirectory(path=fsCurrentPath){
     }).join('')||'<tr><td colspan="4">This directory is empty.</td></tr>';
     if(data.truncated)$('fsEntries').insertAdjacentHTML('beforeend','<tr><td colspan="4">Listing limited to 64 entries.</td></tr>');
   }catch(e){
+    $('usage').textContent='';$('space').hidden=true;
     $('fsEntries').innerHTML='<tr><td colspan="4">'+esc(e.message)+'</td></tr>';
   }
 }
