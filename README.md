@@ -20,6 +20,12 @@ HTTP/HTTPS server, a home computer, a Raspberry Pi, NAS, or later a hosted servi
 profile itself is Wi-Fi-based; Zigbee-only operation is not implemented. The ESP native OTA mechanism
 remains responsible for writing the inactive application partition and selecting it on reboot.
 
+## Wi-Fi motion sensing
+
+[The two-board XIAO ESP32C6 example](examples/wifi-sensing/) measures a direct
+ESP-NOW link without a router. One image serves both roles. It includes a live
+CSI dashboard, raw CSV recording, a RAM history store and the management console.
+
 ## Design boundary
 
 ```text

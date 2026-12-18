@@ -19,7 +19,11 @@ public:
     bool suspended() const { return _suspended; }
 
     bool connected() const { return WiFi.status() == WL_CONNECTED; }
-    IPAddress address() const { return WiFi.localIP(); }
+    // An application-owned SoftAP can serve the console without a station uplink.
+    IPAddress address() const {
+        if (!connected() && (WiFi.getMode() & WIFI_AP)) return WiFi.softAPIP();
+        return WiFi.localIP();
+    }
     const String& hostname() const { return _hostname; }
 
     bool hasCredentials() const;
